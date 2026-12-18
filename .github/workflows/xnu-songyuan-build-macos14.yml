@@ -24,14 +24,14 @@ env:
   MACHINE_CONFIG: ${{ inputs.machine_config || 'PANDORA' }}
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - name: Check out the patch set
         uses: actions/checkout@v4
         with:
           repository: aogg2023/data-a-live
-          ref: main
+          ref: 6cc15011a56984cce234ad6cee3722e1d2a578af
           path: src
 
       - name: Prefer the BearSSL mirror (bearssl.org returns 502 intermittently)
