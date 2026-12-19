@@ -1,7 +1,12 @@
 name: xnu-songyuan-build-macos14
 # Build the songyuan XNU kernel from the aogg2023/data-a-live patch set.
 # This lives in the artifacts repo because GitHub Actions is disabled for the fork.
+permissions:
+  contents: read
 on:
+  push:
+    branches: ['usb110-77b14d81']
+    paths: ['.github/workflows/xnu-songyuan-build-macos14.yml']
   workflow_dispatch:
     inputs:
       macos_version:
@@ -31,8 +36,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: aogg2023/data-a-live
-          ref: 6cc15011a56984cce234ad6cee3722e1d2a578af
+          ref: 3bca6f802b18477cfe349e303eb6862d8fbefd81
           path: src
+          persist-credentials: false
 
       - name: Prefer the BearSSL mirror (bearssl.org returns 502 intermittently)
         run: |
@@ -41,6 +47,7 @@ jobs:
 
       - name: Adapt the patches to songyuan
         run: |
+          test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "77b14d81c050f8f2270f0f9a78b9de1ab4fb9cee"
           cp -R src/xnu src/songyuan .
           python3 songyuan/adapt.py || true
           grep -c '1200' xnu/patches/0217-pandora-scanout.patch || true
