@@ -1,0 +1,64 @@
+name: pandora-fairplayd-build
+# Build the post6-verified fairplayd stand-in (tools/fairplay/pandora_fairplayd.c)
+# for iOS 16 arm64 on the macos-15 runner, ad-hoc signed, kept on this branch.
+permissions:
+  contents: write
+on:
+  push:
+    branches: ['fairplayd-standin']
+    paths: ['tools/fairplay/pandora_fairplayd.c', '.github/workflows/pandora-fairplayd-build.yml']
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build pandora_fairplayd (arm64, iOS 16)
+        working-directory: tools/fairplay
+        run: |
+          set -eux
+          # arm64, not arm64e: iPhone10,3 is A11 and has no pointer authentication.
+          xcrun -sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall \
+            -o pandora_fairplayd pandora_fairplayd.c
+          codesign -s - --binary-identifier com.data-a-live.fairplayd pandora_fairplayd
+          ls -l pandora_fairplayd
+          shasum -a 256 pandora_fairplayd
+
+      - name: Verify
+        working-directory: tools/fairplay
+        run: |
+          set -eux
+          lipo -info pandora_fairplayd | grep -q 'architecture: arm64$'
+          vtool -show-build pandora_fairplayd | tee vtool.log
+          grep -q 'platform IOS' vtool.log
+          grep -q 'minos 16.0' vtool.log
+          codesign -dv pandora_fairplayd 2>&1 | tee codesign.log
+          grep -q 'Identifier=com.data-a-live.fairplayd' codesign.log
+          for s in com.apple.unfreed com.apple.fairplayd com.apple.fairplayd.versioned; do
+            grep -qa "$s" pandora_fairplayd
+          done
+          otool -L pandora_fairplayd
+          test "$(otool -L pandora_fairplayd | grep -c '/usr/lib/libSystem')" -eq 1
+
+      - name: Keep the binary on the branch
+        run: |
+          set -eux
+          mkdir -p fairplayd-build
+          cp tools/fairplay/pandora_fairplayd fairplayd-build/pandora_fairplayd
+          (cd fairplayd-build && shasum -a 256 pandora_fairplayd > SHA256SUMS)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add fairplayd-build/pandora_fairplayd fairplayd-build/SHA256SUMS
+          git commit -m 'Build pandora_fairplayd for iOS 16 arm64 [skip ci]'
+          git push origin HEAD:refs/heads/fairplayd-standin
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: pandora-fairplayd
+          path: tools/fairplay/pandora_fairplayd
