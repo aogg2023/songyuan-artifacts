@@ -2921,3 +2921,181 @@ diff --git a/iokit/Kernel/arm/SongyuanUsbNub.cpp b/iokit/Kernel/arm/SongyuanUsbN
   * level, the two cells SweetGIC expects (INTID, Linux trigger 4).
   *
   * start() then asks AppleEmbeddedUSB for a PHY client. That kext's constructors
+
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -4216,6 +4216,10 @@
+ 	}
+ #endif /* IMPORTANCE_INHERITANCE */
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	extern void sy_ld_wait_label(uint64_t, const char *);
++	sy_ld_wait_label(thread_tid(current_thread()), sp_info ? sp_info->mspi_string_name : NULL);
++#endif
+ 	/* dport is unlocked */
+ 
+ 	if (dest_soright != IP_NULL) {
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -381,6 +381,97 @@
+ 	return mr;
+ }
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++
++/* Only the thread's short-lived wait category. No messages, addresses, port
++ * rights or strings are retained. A slot collision loses the observation. */
++static uint64_t sy_wait_slots[64];
++static uint64_t *
++sy_wait_slot(uint64_t tid)
++{
++	return &sy_wait_slots[tid & 63u];
++}
++static bool
++sy_wait_track(uint64_t tid)
++{
++	uint64_t empty = 0;
++	if (!tid || tid > (UINT64_MAX >> 4)) {
++		return false;
++	}
++	return __atomic_compare_exchange_n(sy_wait_slot(tid), &empty, (tid << 4) | 1,
++	           false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++}
++
++static unsigned
++sy_wait_kind(const char *name)
++{
++	if (!name || !name[0]) {
++		return 2;
++	}
++	if (!strcmp(name, "com.apple.fairplayd") ||
++	    !strcmp(name, "com.apple.fairplayd.versioned") ||
++	    !strcmp(name, "com.apple.unfreed")) {
++		return 3;
++	}
++	if (!strcmp(name, "com.apple.fairplaydeviceidentityd")) {
++		return 4;
++	}
++	if (!strcmp(name, "com.apple.adid") || !strcmp(name, "com.apple.adid.xpc")) {
++		return 5;
++	}
++	return 6;
++}
++
++void sy_ld_wait_label(uint64_t, const char *);
++void
++sy_ld_wait_label(uint64_t tid, const char *name)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if ((old & 15u) != 1 || (old >> 4) != tid) {
++		return;
++	}
++	__atomic_store_n(slot, (tid << 4) | sy_wait_kind(name), __ATOMIC_RELAXED);
++}
++
++static void
++sy_wait_receiving(uint64_t tid)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if (old && (old >> 4) == tid) {
++		__atomic_store_n(slot, old | 8u, __ATOMIC_RELAXED);
++	}
++}
++
++static void
++sy_wait_end(uint64_t tid)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if (old && (old >> 4) == tid) {
++		__atomic_store_n(slot, 0, __ATOMIC_RELAXED);
++	}
++}
++
++const char *sy_ld_wait_category(uint64_t);
++const char *
++sy_ld_wait_category(uint64_t tid)
++{
++	uint64_t old = __atomic_load_n(sy_wait_slot(tid), __ATOMIC_RELAXED);
++	if ((old >> 4) != tid || !(old & 8u)) {
++		return "unknown";
++	}
++	switch (old & 7u) {
++	case 3: return "fairplayd.H2";
++	case 4: return "fairplaydeviceidentityd";
++	case 5: return "adid";
++	case 6: return "other-label";
++	default: return "unlabelled";
++	}
++}
++
++#endif
+ mach_msg_return_t
+ mach_msg_receive_results(void)
+ {
+@@ -393,6 +484,9 @@
+ 	mach_msg_return_t mr;
+ 	thread_t self = current_thread();
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_end(thread_tid(self));
++#endif
+ 	ipc_port_thread_group_unblocked();
+ 	if (self->ith_state == MACH_PEEK_READY) {
+ 		mr = MACH_PEEK_READY;
+@@ -926,6 +1020,9 @@
+ 	self->ith_receiver_name = MACH_PORT_NULL;
+ 	self->ith_knote = ITH_KNOTE_NULL;
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_receiving(thread_tid(self));
++#endif
+ 	ipc_mqueue_receive(io_waitq(object),
+ 	    option64, max_msg_rcv_size,
+ 	    max_aux_rcv_size, msg_timeout,
+@@ -1188,6 +1285,15 @@
+ 		}
+ 
+ 		/* for scalar send: msg_send_size (from mb_ss) has not been bound checked */
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++		if ((option64 & MACH64_RCV_MSG) && MACH_PORT_VALID(user_header.msgh_local_port) &&
++		    user_header.msgh_local_port == (mach_port_name_t)(dc_rn >> 32)) {
++			struct proc *p = get_bsdtask_info(current_task());
++			if (p && !strcmp(proc_name_address(p), "lockdownd")) {
++				(void)sy_wait_track(thread_tid(current_thread()));
++			}
++		}
++#endif
+ 		mr = mach_msg_trap_send(msg_addr, aux_addr, option64,
+ 		    msg_timeout, priority, filter_nonfatal,
+ 		    user_header, msg_send_size,
+@@ -1235,6 +1341,9 @@
+ 	}
+ 
+ end:
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_end(thread_tid(current_thread()));
++#endif
+ 	/* unblock call is idempotent */
+ 	ipc_port_thread_group_unblocked();
+ 	return mr;
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1021,6 +1021,12 @@
+ 		if (ss == NULL || !is_saved_state64(ss)) {
+ 			continue;
+ 		}
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++		if (!strcmp(name, "lockdownd")) {
++			extern const char *sy_ld_wait_category(uint64_t);
++			printf("SMP LD_WAIT t%d category=%s\n", tn, sy_ld_wait_category(thread_tid(thread)));
++		}
++#endif
+ 		fp = get_saved_state_fp(ss);
+ 		n = snprintf(line, sizeof(line), "SMP %s t%d pc 0x%llx lr 0x%llx sp 0x%llx bt", name, tn++,
+ 		    get_saved_state_pc(ss), get_saved_state_lr(ss), get_saved_state_sp(ss));
