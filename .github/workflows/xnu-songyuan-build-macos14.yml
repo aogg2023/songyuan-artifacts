@@ -15,7 +15,7 @@ env:
   MACHINE_CONFIG: ${{ inputs.machine_config || 'PANDORA' }}
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - name: Check out the USB 113 patch
@@ -61,27 +61,9 @@ jobs:
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
           ls dxb/patches | tail -5
 
-      - name: Check preinstalled tools and use existing Xcode
+      - name: Deps
         run: |
-          # Use the runner's preinstalled tools whenever possible.
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          missing=()
-          for tool in jq gum cmake ninja; do
-            if ! command -v "$tool" >/dev/null || ! "$tool" --version >/dev/null 2>&1; then
-              missing+=("$tool")
-            else
-              echo "$tool ready at $(command -v "$tool")"
-            fi
-          done
-          if ! bash -c '(( BASH_VERSINFO[0] >= 5 ))'; then
-            missing+=(bash)
-          fi
-          if (( ${#missing[@]} )); then
-            echo "Installing missing tools: ${missing[*]}"
-            brew install --display-times "${missing[@]}"
-          fi
-          for tool in jq gum cmake ninja; do "$tool" --version; done
-          bash -c '(( BASH_VERSINFO[0] >= 5 ))'
+          brew install jq gum bash cmake ninja
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
           XC=$(ls -d /Applications/Xcode_15*.app 2>/dev/null | sort -V | head -1)
