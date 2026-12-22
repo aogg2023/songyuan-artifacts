@@ -62,29 +62,15 @@ jobs:
           ls dxb/patches | tail -5
 
       - name: Deps
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
-          missing=()
-          for tool in jq gum cmake ninja; do
-            if ! command -v "$tool" >/dev/null || ! "$tool" --version >/dev/null 2>&1; then
-              missing+=("$tool")
-            else
-              echo "$tool ready at $(command -v "$tool")"
-            fi
+          set -euo pipefail
+          for tool in jq cmake ninja; do
+            command -v "$tool"
+            "$tool" --version
           done
-          if ! bash -c '(( BASH_VERSINFO[0] >= 5 ))'; then
-            missing+=(bash)
-          else
-            echo "bash ready: $(bash -c 'echo $BASH_VERSION')"
-          fi
-          if (( ${#missing[@]} )); then
-            echo "Installing missing tools: ${missing[*]}"
-            brew install --display-times "${missing[@]}"
-          fi
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
-          sudo chmod +x /usr/local/bin/xcodes
+          sudo chmod +x /usr/local/bin/gum /usr/local/bin/xcodes
           XC=$(ls -d /Applications/Xcode_15*.app 2>/dev/null | sort -V | head -1)
           [ -n "$XC" ] || XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
