@@ -25,7 +25,7 @@ jobs:
           # arm64, not arm64e: iPhone10,3 is A11 and has no pointer authentication.
           xcrun -sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall \
             -o pandora_fairplayd pandora_fairplayd.c
-          codesign -s - --binary-identifier com.data-a-live.fairplayd pandora_fairplayd
+          codesign -s - -i com.data-a-live.fairplayd pandora_fairplayd
           ls -l pandora_fairplayd
           shasum -a 256 pandora_fairplayd
 
