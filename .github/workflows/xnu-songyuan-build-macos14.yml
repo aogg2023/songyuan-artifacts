@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: overlay
-          ref: c93e25ca665b61d413ca640f307564e484e64a6f
+          ref: 96ce38bba5428f926ca6b3bb441a127571953559
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -44,10 +44,10 @@ jobs:
         run: |
           test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "e1d010912650ef4520273670d07efda970dce7fc"
           cp -R src/xnu src/songyuan .
-          test "$(git -C overlay hash-object --no-filters xnu/patches/0351-z-songyuan-usb-113.patch)" = "892f3d7b81b99a5bc6653907d1a6dff694021228"
+          test "$(git -C overlay hash-object --no-filters xnu/patches/0351-z-songyuan-usb-113.patch)" = "95e841ce45e09b799dce7b94d653f8ca3ade8b37"
           cp overlay/xnu/patches/0351-z-songyuan-usb-113.patch xnu/patches/0351-z-songyuan-usb-113.patch
           python3 songyuan/adapt.py
-          test "$(shasum -a 256 xnu/patches/0351-z-songyuan-usb-113.patch | cut -d ' ' -f 1)" = "338811ed1c1c251f505d394db524d11b0cad3b47278802a367ca7103a1673023"
+          test "$(shasum -a 256 xnu/patches/0351-z-songyuan-usb-113.patch | cut -d ' ' -f 1)" = "928c0f9253ab96d8d7a82ea1d3d16920ef160fd37286a40f8091d98382bce128"
           grep -c '1200' xnu/patches/0217-pandora-scanout.patch || true
           ls xnu/patches | tail -8
 
@@ -154,6 +154,8 @@ jobs:
           LC_ALL=C grep -aFq 'PROBE_J: gicd' "$K"
           LC_ALL=C grep -aFq 'PROBE_K: type2_16' "$K"
           LC_ALL=C grep -aFq 'PROBE_L: identify' "$K"
+          LC_ALL=C grep -aFq 'PROBE_M: rx n' "$K"
+          LC_ALL=C grep -aFq 'PROBE_M: rx16' "$K"
           LC_ALL=C grep -aFq 'SMP LD_WAIT t%d category=%s' "$K"
           LC_ALL=C grep -aFq 'MUX_SERVICE offer port=' "$K"
           LC_ALL=C grep -aFq 'MUX_NO_ROUTE dport=' "$K"
