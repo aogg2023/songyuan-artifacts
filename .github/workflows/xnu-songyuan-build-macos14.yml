@@ -44,10 +44,10 @@ jobs:
         run: |
           test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "e1d010912650ef4520273670d07efda970dce7fc"
           cp -R src/xnu src/songyuan .
-          test "$(git -C overlay hash-object --no-filters xnu/patches/0351-z-songyuan-usb-113.patch)" = "af2c8e53b80858a9bee28d2cb0dc10415b996a12"
+          test "$(git -C overlay hash-object --no-filters xnu/patches/0351-z-songyuan-usb-113.patch)" = "3da0f925d5abdca71a555e74caf9fca21211f932"
           cp overlay/xnu/patches/0351-z-songyuan-usb-113.patch xnu/patches/0351-z-songyuan-usb-113.patch
           python3 songyuan/adapt.py
-          test "$(shasum -a 256 xnu/patches/0351-z-songyuan-usb-113.patch | cut -d ' ' -f 1)" = "3cab40f1ab070274fa85bc5ef156b31aae5497686785b4f25e69753b8eecf9a4"
+          test "$(shasum -a 256 xnu/patches/0351-z-songyuan-usb-113.patch | cut -d ' ' -f 1)" = "ef9a8ac2f3e42479d5be825bc7ed907f2d65bd3becae5101dae712d7569dfdac"
           grep -c '1200' xnu/patches/0217-pandora-scanout.patch || true
           ls xnu/patches | tail -8
 
