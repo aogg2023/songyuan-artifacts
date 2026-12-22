@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: overlay
-          ref: 90a3539f0def28430ae8d172c29564a25ccf7607
+          ref: 7888dd5d5af9de3f0a3e87f4b5ffad912026a91f
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -147,6 +147,10 @@ jobs:
           LC_ALL=C grep -aFq 'PROBE_E: rx_poll' "$K"
           LC_ALL=C grep -aFq 'PROBE_E: get_hyp' "$K"
           LC_ALL=C grep -aFq 'PROBE_E: label261' "$K"
+          LC_ALL=C grep -aFq 'PROBE_F: tx8' "$K"
+          LC_ALL=C grep -aFq 'PROBE_G: rx n' "$K"
+          LC_ALL=C grep -aFq 'PROBE_H: rec' "$K"
+          LC_ALL=C grep -aFq 'PROBE_I: gicd' "$K"
           LC_ALL=C grep -aFq 'SMP LD_WAIT t%d category=%s' "$K"
           LC_ALL=C grep -aFq 'MUX_SERVICE offer port=' "$K"
           LC_ALL=C grep -aFq 'MUX_NO_ROUTE dport=' "$K"
