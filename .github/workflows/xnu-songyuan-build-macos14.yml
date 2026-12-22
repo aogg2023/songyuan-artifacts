@@ -63,7 +63,6 @@ jobs:
 
       - name: Deps
         run: |
-          set -euo pipefail
           for tool in jq cmake ninja; do
             command -v "$tool"
           done
