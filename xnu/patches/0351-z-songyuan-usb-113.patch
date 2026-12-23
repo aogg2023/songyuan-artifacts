@@ -60,7 +60,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  
  #define SU_GCC_PA	0x00100000u
  #define SU_GCC_SIZE	0x00052000u
-@@ -200,6 +184,45 @@
+@@ -200,8 +184,52 @@
  static uint32_t su_ev_off;
  static uint32_t su_ev_last;
  static unsigned su_drain_took;
@@ -105,8 +105,15 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +
  static unsigned su_evt_n;
  static unsigned su_setup_seen;
++static unsigned su_probe_back;
++static unsigned su_probe_setup;
++static unsigned su_probe_beats;
++static unsigned su_probe_late;
++static uint64_t su_probe_last;
  static unsigned su_ep0_active;
-@@ -225,6 +248,11 @@
+ static unsigned su_ctrl;
+ static unsigned su_in_active;
+@@ -225,6 +253,11 @@
  static unsigned su_feature_bm;
  static unsigned su_feature_index;
  static unsigned su_eps_live;
@@ -118,7 +125,118 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static const uint8_t *su_in_src;
  static unsigned su_in_total;
  static unsigned su_host_len;
-@@ -1410,12 +1438,1080 @@
+@@ -856,6 +889,110 @@
+ 		}
+ 	}
+ 	return 0;
++}
++
++/* Print-only usb-back probes. No register writes, no packet changes. */
++static void
++su_probe_regs(const char *tag)
++{
++	if (!su_dwc) {
++		printf("SONGYUAN PROBE_%s: dwc unmapped\n", tag);
++		return;
++	}
++	printf("SONGYUAN PROBE_%s: evt=%08x dctl=%08x dsts=%08x devten=%08x "
++	    "dalepena=%08x phycfg=%08x guctl1=%08x depcmd0=%08x depcmd1=%08x "
++	    "ctrl=%u ep0=%u\n",
++	    tag,
++	    su_rd(su_dwc, 0xc40c), su_rd(su_dwc, 0xc704), su_rd(su_dwc, 0xc70c),
++	    su_rd(su_dwc, 0xc708), su_rd(su_dwc, 0xc720), su_rd(su_dwc, 0xc200),
++	    su_rd(su_dwc, 0xc11c), su_rd(su_dwc, 0xc80c), su_rd(su_dwc, 0xc81c),
++	    su_ctrl, su_ep0_active);
++}
++
++static void
++su_probe_repeater(void)
++{
++	vm_offset_t core, map, obs;
++	uint32_t version, bus0, i;
++	uint16_t apid = 0xffffu;
++	uint8_t got[12];
++
++	core = ml_io_map_unmappable(SU_CORE_PA, 0x1000, VM_WIMG_IO);
++	map = ml_io_map_unmappable(SU_MAP_PA, 0x8000, VM_WIMG_IO);
++	obs = ml_io_map_unmappable(SU_OBS_PA, 0x20u * SU_MAX_APID, VM_WIMG_IO);
++	if (!core || !map || !obs) {
++		printf("SONGYUAN PROBE_C: repeater map failed\n");
++		return;
++	}
++	version = su_rd(core, 0);
++	bus0 = su_rd(core, 4) & 0x1fffu;
++	if (version < 0x70000000u || !bus0 || bus0 > SU_MAX_APID) {
++		printf("SONGYUAN PROBE_C: arbiter version=%#x bus0=%u\n", version, bus0);
++		return;
++	}
++	for (i = 0; i < SU_MAX_APID; i++) {
++		uint32_t ent = su_rd(map, 4u * i);
++		if (ent && (ent & 0x1fffu) == SU_PPID_REP) {
++			apid = (uint16_t)i;
++			break;
++		}
++	}
++	if (apid == 0xffffu) {
++		printf("SONGYUAN PROBE_C: repeater apid missing\n");
++		return;
++	}
++	for (i = 0; i < 12; i++) {
++		if (!su_spmi_read(obs, apid, (uint8_t)(0x50 + i), &got[i])) {
++			printf("SONGYUAN PROBE_C: repeater read %#x failed\n", 0x50 + i);
++			return;
++		}
++	}
++	printf("SONGYUAN PROBE_C: repeater apid=%u %02x %02x %02x %02x %02x %02x "
++	    "%02x %02x %02x %02x %02x %02x\n",
++	    apid, got[0], got[1], got[2], got[3], got[4], got[5], got[6],
++	    got[7], got[8], got[9], got[10], got[11]);
++}
++
++static void
++su_probe_after_setup(void)
++{
++	if (!su_probe_back || su_probe_setup) {
++		return;
++	}
++	su_probe_setup = 1;
++	su_probe_last = mach_absolute_time();
++	su_probe_regs("A");
++	su_probe_repeater();
++}
++
++static void
++su_probe_beat(void)
++{
++	uint64_t now, nsec;
++
++	if (!su_probe_back || !su_probe_setup) {
++		return;
++	}
++	now = mach_absolute_time();
++	absolutetime_to_nanoseconds(now - su_probe_last, &nsec);
++	if (su_probe_beats < 5u) {
++		if (nsec < 2000000000ull) {
++			return;
++		}
++		su_probe_last = now;
++		su_probe_beats++;
++		su_probe_regs("D");
++		return;
++	}
++	if (su_probe_late >= 8u || nsec < 10000000000ull) {
++		return;
++	}
++	su_probe_last = now;
++	su_probe_late++;
++	su_probe_regs("E");
++	if (su_probe_late == 8u) {
++		su_probe_repeater();
++	}
+ }
+ 
+ /* Program the event buffer, then set RUN_STOP the same way boot 63 did. */
+@@ -1410,12 +1547,1080 @@
  	    (ttbr & 0x0000ffffffffffffull) == su_pa(su_pt)));
  }
  
@@ -1200,7 +1318,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_gcc = ml_io_map_unmappable(SU_GCC_PA, SU_GCC_SIZE, VM_WIMG_IO);
  	su_dwc = ml_io_map_unmappable(SU_DWC3_PA, SU_DWC3_SIZE, VM_WIMG_IO);
  	su_hs = ml_io_map_unmappable(SU_HS_PA, SU_HS_SIZE, VM_WIMG_IO);
-@@ -1577,17 +2673,19 @@
+@@ -1577,17 +2782,19 @@
  	} else if (((after >> 12) & 15u) != 0) {
  		ret = -4;
  	}
@@ -1225,7 +1343,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	uint32_t p1 = (1u << 8) | (1u << 10) | (ep << 25);
  
  	if (ep & 1u) {
-@@ -1691,7 +2789,7 @@
+@@ -1691,7 +2898,7 @@
  static int
  su_ep0_modify(unsigned ep)
  {
@@ -1234,7 +1352,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	uint32_t p1 = (1u << 8) | (1u << 10) | (ep << 25);
  
  	if (ep & 1u) {
-@@ -1743,10 +2841,16 @@
+@@ -1743,10 +2950,16 @@
  static int
  songyuan_ep0_send_device_descriptor(void)
  {
@@ -1252,7 +1370,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	volatile uint8_t *dst = (volatile uint8_t *)su_trb + 192u;
  	volatile uint32_t *t = (volatile uint32_t *)(su_trb + 128u);
  	uint64_t data = su_trb_pa + 192u;
-@@ -1840,6 +2944,14 @@
+@@ -1840,6 +3053,14 @@
  	7, 5, 0x81, 0x02, 0x00, 0x02, 0,
  	7, 5, 0x83, 0x03, 0x40, 0x00, 0x0a
  };
@@ -1267,7 +1385,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static const uint8_t su_cfg_audio[] = {
  	9, 2, 0x93, 0, 3, 2, 5, 0xc0, 0xfa,
  	9, 4, 0, 0, 0, 0x01, 0x01, 0x00, 0,
-@@ -1859,6 +2971,23 @@
+@@ -1859,6 +3080,23 @@
  	9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xd0, 0x00,
  	7, 5, 0x83, 0x03, 0x40, 0x00, 1
  };
@@ -1291,7 +1409,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static const uint8_t su_cfg_ptp_mux[] = {
  	9, 2, 0x3e, 0, 2, 3, 6, 0xc0, 0xfa,
  	9, 4, 0, 0, 3, 0x06, 0x01, 0x01, 0,
-@@ -1869,6 +2998,17 @@
+@@ -1869,6 +3107,17 @@
  	7, 5, 0x04, 0x02, 0x00, 0x02, 0,
  	7, 5, 0x85, 0x02, 0x00, 0x02, 0
  };
@@ -1309,7 +1427,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static const uint8_t su_cfg_ptp_mux_4[] = {
  	9, 2, 0x3e, 0, 2, 4, 7, 0xc0, 0xfa,
  	9, 4, 0, 0, 3, 0x06, 0x01, 0x01, 0,
-@@ -1879,6 +3019,17 @@
+@@ -1879,6 +3128,17 @@
  	7, 5, 0x04, 0x02, 0x00, 0x02, 0,
  	7, 5, 0x85, 0x02, 0x00, 0x02, 0
  };
@@ -1327,7 +1445,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static const uint8_t su_hid_report[] = {
  	0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x75, 0x08, 0x26, 0x80, 0x00,
  	0x15, 0x00, 0x09, 0x01, 0x85, 0x01, 0x95, 0x05, 0x82, 0x02, 0x01, 0x09,
-@@ -1912,7 +3063,7 @@
+@@ -1912,7 +3172,7 @@
  	unsigned i, n = su_in_len;
  	int ret;
  
@@ -1336,7 +1454,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return -1;
  	}
  	if ((data >> 32) == 0 || data + n > su_trb_pa + 0x1000ull ||
-@@ -2119,14 +3270,15 @@
+@@ -2119,14 +3379,15 @@
  	uint32_t trb;
  	uint32_t data;
  	unsigned armed;
@@ -1357,7 +1475,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  };
  
  static struct su_pipe *
-@@ -2155,11 +3307,31 @@
+@@ -2155,11 +3416,31 @@
  	return NULL;
  }
  
@@ -1390,7 +1508,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	uint64_t trb = su_trb_pa + p->trb;
  	unsigned phys = su_phys_ep(p->addr);
  	int ret;
-@@ -2175,9 +3347,12 @@
+@@ -2175,9 +3456,12 @@
  	flush_dcache64(trb, 64, 1);
  	flush_dcache64(data, (len + 63u) & ~63u, 1);
  	ret = su_ep_cmd(phys, 6u, (uint32_t)(trb >> 32), (uint32_t)trb, 0);
@@ -1405,7 +1523,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	return ret;
  }
  
-@@ -2204,14 +3379,14 @@
+@@ -2204,14 +3488,14 @@
  	if (len > p->mps) {
  		len = p->mps;
  	}
@@ -1422,7 +1540,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static unsigned su_ptp_open;
  static unsigned su_ptp_follow;
  static uint8_t su_ptp_follow_buf[32];
-@@ -2300,212 +3475,14 @@
+@@ -2300,212 +3584,14 @@
  	su_ptp_tx(3u, code, trans, NULL, 0u);
  }
  
@@ -1637,7 +1755,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	unsigned i;
  
  	if (n < 12u) {
-@@ -2517,7 +3494,7 @@
+@@ -2517,7 +3603,7 @@
  	trans = su_get32(b + 8);
  	printf("SONGYUAN DWC3: PTP len=%u type=%u code=%04x trans=%u\n",
  	    len, type, code, trans);
@@ -1646,7 +1764,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	if (code == 0x1001u) {
-@@ -2527,15 +3504,14 @@
+@@ -2527,15 +3613,14 @@
  		o = su_put16(info, o, 0u);
  		info[o++] = 0;
  		o = su_put16(info, o, 0u);
@@ -1665,7 +1783,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		o = su_ptp_str(info, o, "songyuan");
  		o = su_ptp_str(info, o, "songyuan");
  		o = su_ptp_str(info, o, "1");
-@@ -2564,8 +3540,8 @@
+@@ -2564,8 +3649,8 @@
  		return;
  	}
  	if (code == 0x1004u) {
@@ -1676,7 +1794,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		su_ptp_tx(2u, code, trans, info, o);
  		su_ptp_follow = 1u;
  		(void)su_put32(su_ptp_follow_buf, 0, 12u);
-@@ -2575,83 +3551,6 @@
+@@ -2575,83 +3660,6 @@
  		su_ptp_follow_len = 12u;
  		return;
  	}
@@ -1760,7 +1878,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_ptp_response(0x2005u, trans);
  }
  
-@@ -2660,6 +3559,7 @@
+@@ -2660,6 +3668,7 @@
  /* All USB state is owned by the single DWC3 event worker. */
  #define SU_MUX_SLOTS 8u
  #define SU_MUX_QUEUE 64u
@@ -1768,7 +1886,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static struct {
  	unsigned size;
  	uint8_t bytes[512];
-@@ -2682,11 +3582,803 @@
+@@ -2682,11 +3691,803 @@
  	uint32_t our;
  	uint32_t their;
  	unsigned fin_pending;
@@ -2572,7 +2690,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  
  static uint32_t
  su_be32(const uint8_t *p)
-@@ -2720,19 +4412,46 @@
+@@ -2720,19 +4521,46 @@
  static void
  su_mux_close(struct su_channel *ch)
  {
@@ -2623,7 +2741,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static void
-@@ -2741,7 +4460,9 @@
+@@ -2741,7 +4569,9 @@
  	for (unsigned i = 0; i < SU_MUX_SLOTS; i++) {
  		su_mux_close(&su_channels[i]);
  	}
@@ -2633,7 +2751,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_mux_ver = 0;
  	su_mux_tx_seq = su_mux_rx_seq = 0;
  }
-@@ -2828,11 +4549,11 @@
+@@ -2828,11 +4658,11 @@
  static void
  su_mux_tcp_send(struct su_channel *ch, uint8_t flags, const uint8_t *data, unsigned n)
  {
@@ -2648,7 +2766,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	}
  	su_wbe16(body, ch->dport);
  	su_wbe16(body + 2, ch->sport);
-@@ -2943,6 +4664,7 @@
+@@ -2943,6 +4773,7 @@
  		unsigned wrote;
  
  		flags = MSG_DONTWAIT;
@@ -2656,7 +2774,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		error = sosend(ch->so, NULL, u, NULL, NULL, flags);
  		left = uio_resid(u);
  		if (left < 0 || left > (user_ssize_t)ch->hold_n) {
-@@ -2953,8 +4675,20 @@
+@@ -2953,8 +4784,20 @@
  				bcopy(ch->hold + wrote, ch->hold, (unsigned)left);
  			}
  			ch->hold_n = (unsigned)left;
@@ -2678,7 +2796,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			}
  		}
  	}
-@@ -2996,18 +4730,131 @@
+@@ -2996,18 +4839,131 @@
  	return st != 0 ? st : error;
  }
  
@@ -2812,7 +2930,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		su_mux_tcp_send(ch, TH_RST, NULL, 0);
  		su_mux_close(ch);
  		return;
-@@ -3043,6 +4890,9 @@
+@@ -3043,6 +4999,9 @@
  	if (ch->tcp != 2 || ch->so == NULL) {
  		return;
  	}
@@ -2822,7 +2940,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	ch->peer_tick++;
  	if (ch->peer_tick == 20u || ch->peer_tick == 200u) {
  		su_mux_peer(ch, "later");
-@@ -3050,22 +4900,41 @@
+@@ -3050,22 +5009,41 @@
  	if (ch->hold_n != 0u) {
  		unsigned before_flush = ch->hold_n;
  		error = su_mux_flush(ch);
@@ -2873,7 +2991,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	}
  	in = su_pipe_find(0x85u);
  	if (in == NULL || in->armed || su_tx_count || !ch->room) {
-@@ -3089,7 +4958,8 @@
+@@ -3089,7 +5067,8 @@
  		got = 0;
  	}
  	if (got <= 0 && error != 0) {
@@ -2883,7 +3001,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			printf("SONGYUAN DWC3: MUX_RECV %d\n", error);
  					su_mux_tcp_send(ch, TH_RST, NULL, 0);
  			su_mux_close(ch);
-@@ -3102,9 +4972,14 @@
+@@ -3102,9 +5081,14 @@
  		su_mux_close(ch);
  		return;
  	}
@@ -2899,7 +3017,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static void
-@@ -3127,12 +5002,14 @@
+@@ -3127,12 +5111,14 @@
  	dport = su_be16(tcp + 2);
  	seq = su_be32(tcp + 4);
  	flags = tcp[13];
@@ -2920,7 +3038,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if (!sport || ((flags & TH_SYN) && ((flags & (TH_RST | TH_FIN)) || n != doff))) {
  		return;
  	}
-@@ -3153,6 +5030,9 @@
+@@ -3153,6 +5139,9 @@
  		su_mux_close(ch);
  		return;
  	}
@@ -2930,7 +3048,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if ((flags & TH_SYN) != 0u) {
  		if (ch->tcp && ch->initial == seq) {
  			if (ch->our == 1u && ch->their == seq + 1u) {
-@@ -3161,14 +5041,62 @@
+@@ -3161,14 +5150,62 @@
  			}
  			return;
  		}
@@ -2993,7 +3111,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		su_mux_tcp_send(ch, (uint8_t)(TH_SYN | TH_ACK), NULL, 0);
  		error = su_mux_arm_local(ch, 1);
  		if (error == 0) {
-@@ -3178,27 +5106,34 @@
+@@ -3178,27 +5215,34 @@
  		}
  		return;
  	}
@@ -3035,7 +3153,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if (n > doff) {
  		unsigned pay = n - doff;
  		if (pay > sizeof(ch->hold) - ch->hold_n) {
-@@ -3212,13 +5147,24 @@
+@@ -3212,13 +5256,24 @@
  	if ((flags & TH_FIN) != 0u) {
  		ch->their++;
  		ch->fin_pending = 1;
@@ -3065,7 +3183,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static void
-@@ -3235,8 +5181,8 @@
+@@ -3235,8 +5290,8 @@
  	}
  	if (su_rx_paused && su_tx_count < 16u) {
  		struct su_pipe *out = su_pipe_find(0x04u);
@@ -3076,7 +3194,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		}
  	}
  	if (su_tx_count) {
-@@ -3269,7 +5215,9 @@
+@@ -3269,7 +5324,9 @@
  	if (su_mux_ver >= 2 && n >= 16u) {
  		su_mux_rx_seq = (uint16_t)(su_be16(b + 12) + 1u);
  	}
@@ -3087,7 +3205,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if (proto == 0u && n >= hdr + 12u) {
  		printf("SONGYUAN DWC3: MUX_VERSION major=%u minor=%u\n",
  		    su_be32(b + hdr), su_be32(b + hdr + 4));
-@@ -3288,6 +5236,17 @@
+@@ -3288,6 +5345,17 @@
  	}
  }
  
@@ -3105,7 +3223,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  static void
  su_mux_command(const uint8_t *b, unsigned n)
  {
-@@ -3295,7 +5254,7 @@
+@@ -3295,7 +5363,7 @@
  
  	if (su_mux_acc_n > sizeof(su_mux_acc) || n > sizeof(su_mux_acc) - su_mux_acc_n) {
  		printf("SONGYUAN DWC3: MUX_DROP acc=%u add=%u\n", su_mux_acc_n, n);
@@ -3114,7 +3232,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	for (i = 0; i < n; i++) {
-@@ -3308,7 +5267,7 @@
+@@ -3308,7 +5376,7 @@
  
  		if (len < 8u || len > 65536u) {
  			printf("SONGYUAN DWC3: MUX_BAD_LEN %u\n", len);
@@ -3123,7 +3241,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			return;
  		}
  		if (su_mux_acc_n < len) {
-@@ -3326,6 +5285,23 @@
+@@ -3326,6 +5394,23 @@
  }
  
  static void
@@ -3147,7 +3265,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  su_on_pipe(unsigned phys, unsigned status, uint32_t event)
  {
  	struct su_pipe *p = su_pipe_phys(phys);
-@@ -3336,27 +5312,46 @@
+@@ -3336,27 +5421,46 @@
  	if (p == NULL || !p->armed) {
  		return;
  	}
@@ -3207,7 +3325,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			return;
  		}
  		if (p->addr == 0x85u) {
-@@ -3365,10 +5360,10 @@
+@@ -3365,10 +5469,10 @@
  		return;
  	}
  	if (!su_trb_uc || actual > sizeof(su_rx)) {
@@ -3222,7 +3340,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	for (i = 0; i < actual; i++) {
  		su_rx[i] = src[i];
  	}
-@@ -3382,15 +5377,15 @@
+@@ -3382,15 +5486,15 @@
  			return;
  		}
  	}
@@ -3241,7 +3359,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	unsigned i;
  	int rc = 0;
  
-@@ -3447,15 +5442,21 @@
+@@ -3447,15 +5551,21 @@
  		mask |= 1u << 7;
  	}
  	if (value == 1u || value == 3u || value == 4u) {
@@ -3267,7 +3385,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	}
  	if (rc != 0) {
  		su_wr(su_dwc, 0xc720, 3u);
-@@ -3494,7 +5495,7 @@
+@@ -3494,7 +5604,7 @@
  	su_cfg_pending = 0;
  	su_feature_pending = 0;
  	su_in_src = NULL;
@@ -3276,7 +3394,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_ctrl = 0;
  	ret = su_ep0_arm_setup();
  	if (ret == 0) {
-@@ -3537,9 +5538,9 @@
+@@ -3537,9 +5647,9 @@
  	su_remote_wakeup = 0;
  	su_halt_mask = 0;
  	su_eps_live = 0;
@@ -3288,7 +3406,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_mux_ver = 0;
  	su_mux_tx_seq = su_mux_rx_seq = 0;
  	su_in_src = NULL;
-@@ -3556,7 +5557,8 @@
+@@ -3556,7 +5666,8 @@
  	su_wr(su_dwc, 0xc720, 3u);
  	pena = su_rd(su_dwc, 0xc720);
  	dcfg = su_rd(su_dwc, SU_DCFG);
@@ -3298,7 +3416,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	dcfg = su_rd(su_dwc, SU_DCFG);
  	printf("SONGYUAN DWC3: USBRST dalepena=%08x dcfg=%08x\n", pena, dcfg);
  }
-@@ -3568,10 +5570,34 @@
+@@ -3568,10 +5679,34 @@
  	unsigned spd = dsts & 7u;
  
  	printf("SONGYUAN DWC3: CONNECTDONE dsts=%08x spd=%u\n", dsts, spd);
@@ -3337,7 +3455,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	if (su_ep0_active) {
-@@ -3659,6 +5685,26 @@
+@@ -3659,6 +5794,26 @@
  		    value, dcfg, (dcfg & SU_DCFG_DEVADDR_MASK) >> 3);
  			return;
  	}
@@ -3364,7 +3482,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if (!match && bm == 0x80u && req == 0x06u && (value >> 8) == 2u &&
  	    index == 0u && length != 0u) {
  		unsigned cfg = value & 0xffu;
-@@ -3666,17 +5712,17 @@
+@@ -3666,17 +5821,17 @@
  		unsigned total = 0;
  
  		if (cfg == 0u) {
@@ -3390,7 +3508,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		}
  		printf("SONGYUAN DWC3: GET_CONFIG_SETUP bm=%02x req=%02x "
  		    "wValue=%04x wIndex=%04x wLength=%04x\n",
-@@ -3794,14 +5840,37 @@
+@@ -3794,14 +5949,37 @@
  		printf("SONGYUAN DWC3: APPLE_MODE byte=04\n");
  			return;
  	}
@@ -3433,7 +3551,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			return;
  	}
  	if (!match && bm == 0x80u && req == 0x06u && (value >> 8) == 3u &&
-@@ -3823,7 +5892,7 @@
+@@ -3823,7 +6001,7 @@
  			} else if (idx == 2u) {
  				text = "iPhone";
  			} else if (idx == 3u) {
@@ -3442,7 +3560,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			} else if (idx == 4u) {
  				text = "PTP";
  			} else if (idx == 5u) {
-@@ -3867,6 +5936,19 @@
+@@ -3867,6 +6045,19 @@
  static void
  su_on_complete(unsigned ep, unsigned status, uint32_t event)
  {
@@ -3462,7 +3580,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	uint32_t off = ep == 1u ? (su_ctrl == SU_CTRL_STATUS_IN ? 384u :
  	    (su_ctrl == 2u && su_cfg ? 512u : 128u)) :
  	    (su_ctrl == 4u ? 256u : 0u);
-@@ -3881,9 +5963,16 @@
+@@ -3881,9 +6072,16 @@
  	ctrl = t[3];
  	trbsts = (size >> 28) & 15u;
  	remain = size & 0x00ffffffu;
@@ -3480,7 +3598,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	if (ep == 1u && su_ctrl == 2u && su_in_active) {
-@@ -3900,7 +5989,7 @@
+@@ -3900,7 +6098,7 @@
  		}
  			if ((ctrl & 1u) == 0 && trbsts == 0u && remain == 0u &&
  		    (status & 1u) == 0) {
@@ -3489,7 +3607,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			    su_in_len < su_host_len) {
  				volatile uint32_t *z = (volatile uint32_t *)(su_trb +
  				    (su_cfg ? 512u : 128u));
-@@ -4007,26 +6096,6 @@
+@@ -4007,26 +6205,6 @@
  		}
  		return;
  	}
@@ -3516,7 +3634,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static void
-@@ -4064,6 +6133,7 @@
+@@ -4064,6 +6242,7 @@
  				}
  				su_audio_alt = su_halt_mask = su_remote_wakeup = 0;
  				su_active_config = v;
@@ -3524,7 +3642,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  				(void)su_ep0_arm_status_in_only("SET_CONFIGURATION");
  			} else {
  				(void)su_ep0_arm_status_in_only("FEATURE");
-@@ -4120,10 +6190,9 @@
+@@ -4120,12 +6299,12 @@
  	 * Control-Setup is TRBCTL 2. TRBSTS 0 is a completed transfer.
  	 * Endpoint 0 and su_ctrl 0 are not enough.
  	 */
@@ -3537,8 +3655,11 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +		return;
  	}
  	su_decode_setup(b);
++	su_probe_after_setup();
  }
-@@ -4225,6 +6294,564 @@
+ 
+ static void
+@@ -4225,6 +6404,564 @@
  		su_drain_took++;
  		n++;
  	}
@@ -4103,7 +4224,14 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static int
-@@ -4295,17 +6922,31 @@
+@@ -4291,21 +7028,43 @@
+ 	if (n == 50u) {
+ 		return -1;
+ 	}
++	if (su_probe_back) {
++		su_probe_regs("B");
++	}
+ 	/* The device role lives until controller failure or shutdown. Poll from
  	 * this worker, sleeping between polls instead of spinning on a CPU. */
  	for (;;) {
  		uint64_t deadline;
@@ -4115,6 +4243,10 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +			(void)su_host_start();
 +		} else if (due == 2u) {
 +			su_host_stop();
++			su_probe_back = 1;
++			su_probe_setup = 0;
++			su_probe_beats = 0;
++			su_probe_late = 0;
 +			if (songyuan_dwc3_device_init() != 0) {
 +				return -1;
 +			}
@@ -4134,12 +4266,13 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		su_mux_pump();
 -		clock_interval_to_deadline(su_drain_took ? 2u : 10u,
 -		    NSEC_PER_MSEC, &deadline);
++		su_probe_beat();
 +		clock_interval_to_deadline(su_bulk_interval_us(&su_bulk_recent, su_drain_took),
 +		    NSEC_PER_USEC, &deadline);
  		(void)assert_wait_deadline(&poll_wait, THREAD_UNINT, deadline);
  		thread_block(THREAD_CONTINUE_NULL);
  	}
-@@ -4322,7 +6963,7 @@
+@@ -4322,7 +7081,7 @@
  			return -1;
  	}
  	su_usb_read_id();
@@ -4148,7 +4281,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	id = su_rd(su_dwc, 0xc120);
  	printf("SONGYUAN DWC3: GSNPSID=%08x\n", id);
  	if (id != 0x33313130u) {
-@@ -4369,12 +7010,12 @@
+@@ -4369,12 +7128,12 @@
  	gctl = (gctl & ~((3u << 12) | (1u << 1))) | (2u << 12);
  	su_wr(su_dwc, 0xc110, gctl);
  	dcfg = su_rd(su_dwc, 0xc700);
@@ -4163,7 +4296,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	    (dcfg & (1u << 22)) != 0) {
  		printf("SONGYUAN DWC3: DEVICE_MODE_FAIL gctl=%08x dcfg=%08x\n",
  		    gctl, dcfg);
-@@ -4402,6 +7043,7 @@
+@@ -4402,6 +7161,7 @@
  		return -1;
  	}
  	printf("SONGYUAN DWC3: DEVICE_INIT_OK\n");
@@ -4171,7 +4304,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	return su_ep0_listen();
  }
  
-@@ -4418,313 +7060,61 @@
+@@ -4418,313 +7178,61 @@
  	    su_rd(su_dwc, 0xc81c), su_rd(su_dwc, 0xc704));
  }
  
