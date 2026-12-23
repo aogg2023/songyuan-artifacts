@@ -5424,3 +5424,143 @@ diff --git a/bsd/dev/pandora_adsp.c b/bsd/dev/pandora_adsp.c
  	if (!on && !battery) {
  		return;
  	}
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -443,6 +443,115 @@
+ 	return release ? 0 : copyout(&handle, a[2], sizeof(handle));
+ }
+ 
++
++/* afcd exits if sandbox_extension_issue_file returns NULL. The photo
++ * bridge answers only the TCC Photos class, so com.apple.afc.root got
++ * ENOENT and AFC never checked in. Issue and consume one Media ticket
++ * for /usr/libexec/afcd only. Token shape matches the photo tickets
++ * this userland already accepted. */
++static LCK_GRP_DECLARE(sy_afc_group, "sy_afc");
++static LCK_MTX_DECLARE(sy_afc_lock, &sy_afc_group);
++static struct sy_photo_ticket sy_afc_slots[8];
++static unsigned sy_afc_next;
++static unsigned sy_afc_events;
++
++static int
++sy_afc_media_path(user_addr_t path)
++{
++	char buf[MAXPATHLEN];
++	vm_size_t copied = 0;
++	if (!path || copyinstr(path, buf, sizeof(buf), &copied) || copied < 2) {
++		return 0;
++	}
++	if (strcmp(buf, "/private/var/mobile/Media") == 0 ||
++	    strcmp(buf, "/private/var/mobile/Media/") == 0 ||
++	    strcmp(buf, "/var/mobile/Media") == 0 ||
++	    strcmp(buf, "/var/mobile/Media/") == 0) {
++		return 1;
++	}
++	if (strncmp(buf, "/private/var/mobile/Media/", 26) == 0 ||
++	    strncmp(buf, "/var/mobile/Media/", 18) == 0) {
++		return 1;
++	}
++	return 0;
++}
++
++static int
++sy_afc_issue(proc_t p, user_addr_t arg)
++{
++	uint64_t a[7];
++	char cls[80];
++	vm_size_t copied = 0;
++	if (copyin(arg, a, sizeof(a)) ||
++	    copyinstr(a[0], cls, sizeof(cls), &copied) ||
++	    copied != sizeof("com.apple.afc.root") ||
++	    strcmp(cls, "com.apple.afc.root") != 0) {
++		return ENOENT;
++	}
++	if (a[1] != 0 || !sy_afc_media_path(a[2])) {
++		return ENOENT;
++	}
++	if (!sy_photo_binary(p, "com.apple.afcd", "/usr/libexec/afcd")) {
++		printf("SONGYUAN AFC: issuer identity rejected\n");
++		return EPERM;
++	}
++	struct sy_photo_ticket t = {0};
++	uint32_t r[4];
++	read_random(r, sizeof(r));
++	snprintf(t.value, sizeof(t.value), "af:%08x%08x%08x%08x", r[0], r[1], r[2], r[3]);
++	read_random(&t.handle, sizeof(t.handle));
++	t.handle = (t.handle & 0x0000ffffffffffffULL) | 0x4146000000000000ULL;
++	int err = copyout(t.value, a[4], sizeof(t.value));
++	if (err != 0) {
++		return err;
++	}
++	lck_mtx_lock(&sy_afc_lock);
++	sy_afc_slots[sy_afc_next++ % 8] = t;
++	if (sy_afc_next <= 3) {
++		printf("SONGYUAN AFC: sandbox ticket issued\n");
++	}
++	lck_mtx_unlock(&sy_afc_lock);
++	return 0;
++}
++
++static int
++sy_afc_use(proc_t p, user_addr_t arg)
++{
++	uint64_t a[3] = {0};
++	char token[36] = {0};
++	if (copyin(arg, a, sizeof(a))) {
++		return EFAULT;
++	}
++	if (a[1] != sizeof(token) || copyin(a[0], token, sizeof(token)) ||
++	    memcmp(token, "af:", 3) != 0 || token[35] != 0) {
++		return ENOENT;
++	}
++	if (!sy_photo_binary(p, "com.apple.afcd", "/usr/libexec/afcd")) {
++		return EPERM;
++	}
++	uint64_t owner = proc_uniqueid(p);
++	uint64_t handle = 0;
++	lck_mtx_lock(&sy_afc_lock);
++	for (unsigned i = 0; i < 8; i++) {
++		struct sy_photo_ticket *t = &sy_afc_slots[i];
++		if (t->handle && !t->owner &&
++		    memcmp(token, t->value, sizeof(token)) == 0) {
++			if (sy_afc_events++ < 3) {
++				printf("SONGYUAN AFC: sandbox ticket consumed\n");
++			}
++			t->owner = owner;
++			bzero(t->value, sizeof(t->value));
++			handle = t->handle;
++			break;
++		}
++	}
++	lck_mtx_unlock(&sy_afc_lock);
++	if (!handle) {
++		return ENOENT;
++	}
++	return copyout(&handle, a[2], sizeof(handle));
++}
++
+ /* PluginKit asks only for its own MCM directory. Match the process
+  * identity against the per-volume map assembled from MCM metadata.
+  * Reject cross-process lookups and never manufacture a new directory. */
+@@ -515,11 +624,16 @@
+ 		printf("SWEET Sandbox: %s op %d\n", name, call);
+ 	}
+ 	switch (call) {
+-	case 5:
+-		return sy_photo_issue(p, arg);
+-	case 6:
++	case 5: {
++		int err = sy_photo_issue(p, arg);
++		return err == ENOENT ? sy_afc_issue(p, arg) : err;
++	}
++	case 6: {
++		int err = sy_photo_use(p, arg, 0);
++		return err == ENOENT ? sy_afc_use(p, arg) : err;
++	}
+ 	case 7:
+-		return sy_photo_use(p, arg, call == 7);
++		return sy_photo_use(p, arg, 1);
+ 	case 4:
+ 		return sy_plugin_path(p, arg);
+ 	case 0x43:      /* container expected */
