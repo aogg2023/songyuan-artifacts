@@ -3278,7 +3278,17 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	su_mux_ver = 0;
  	su_mux_tx_seq = su_mux_rx_seq = 0;
  	su_in_src = NULL;
-@@ -3568,10 +5566,24 @@
+@@ -3556,7 +5554,8 @@
+ 	su_wr(su_dwc, 0xc720, 3u);
+ 	pena = su_rd(su_dwc, 0xc720);
+ 	dcfg = su_rd(su_dwc, SU_DCFG);
+-	su_wr(su_dwc, SU_DCFG, dcfg & ~SU_DCFG_DEVADDR_MASK);
++	/* Reset returns the controller to the SuperSpeed capability used at init. */
++	su_wr(su_dwc, SU_DCFG, (dcfg & ~(7u | SU_DCFG_DEVADDR_MASK)) | 4u);
+ 	dcfg = su_rd(su_dwc, SU_DCFG);
+ 	printf("SONGYUAN DWC3: USBRST dalepena=%08x dcfg=%08x\n", pena, dcfg);
+ }
+@@ -3568,10 +5567,34 @@
  	unsigned spd = dsts & 7u;
  
  	printf("SONGYUAN DWC3: CONNECTDONE dsts=%08x spd=%u\n", dsts, spd);
@@ -3291,6 +3301,16 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +	}
 +	su_ss = (spd == 4u || spd == 5u);
 +	su_ep0_mps = su_ss ? 512u : 64u;
++	{
++		uint32_t dcfg = su_rd(su_dwc, SU_DCFG);
++
++		su_wr(su_dwc, SU_DCFG, (dcfg & ~7u) | spd);
++		dcfg = su_rd(su_dwc, SU_DCFG);
++		printf("SONGYUAN DWC3: DCFG speed=%u dcfg=%08x\n", dcfg & 7u, dcfg);
++		if ((dcfg & 7u) != spd) {
++			return;
++		}
++	}
 +	if (su_ss) {
 +		printf("SONGYUAN DWC3: SUPER_SPEED spd=%u ep0=%u\n", spd, su_ep0_mps);
 +		if (su_dma_page(&su_ssbuf, &su_ssbuf_pa, "SSBUF")) {
@@ -3307,7 +3327,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	if (su_ep0_active) {
-@@ -3659,6 +5671,21 @@
+@@ -3659,6 +5682,26 @@
  		    value, dcfg, (dcfg & SU_DCFG_DEVADDR_MASK) >> 3);
  			return;
  	}
@@ -3318,6 +3338,11 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +			7, 0x10, 2, 0x02, 0, 0, 0,
 +			10, 0x10, 3, 0, 0x0e, 0, 1, 0, 0, 0
 +		};
++		if (!su_ss) {
++			printf("SONGYUAN DWC3: BOS stall hs\n");
++			su_ep0_stall("bos");
++			return;
++		}
 +		su_in_src = bos;
 +		su_in_total = sizeof(bos);
 +		su_in_len = length < sizeof(bos) ? length : sizeof(bos);
@@ -3329,7 +3354,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	if (!match && bm == 0x80u && req == 0x06u && (value >> 8) == 2u &&
  	    index == 0u && length != 0u) {
  		unsigned cfg = value & 0xffu;
-@@ -3666,17 +5693,17 @@
+@@ -3666,17 +5709,17 @@
  		unsigned total = 0;
  
  		if (cfg == 0u) {
@@ -3355,7 +3380,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		}
  		printf("SONGYUAN DWC3: GET_CONFIG_SETUP bm=%02x req=%02x "
  		    "wValue=%04x wIndex=%04x wLength=%04x\n",
-@@ -3794,14 +5821,37 @@
+@@ -3794,14 +5837,37 @@
  		printf("SONGYUAN DWC3: APPLE_MODE byte=04\n");
  			return;
  	}
@@ -3398,7 +3423,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			return;
  	}
  	if (!match && bm == 0x80u && req == 0x06u && (value >> 8) == 3u &&
-@@ -3823,7 +5873,7 @@
+@@ -3823,7 +5889,7 @@
  			} else if (idx == 2u) {
  				text = "iPhone";
  			} else if (idx == 3u) {
@@ -3407,7 +3432,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			} else if (idx == 4u) {
  				text = "PTP";
  			} else if (idx == 5u) {
-@@ -3867,6 +5917,19 @@
+@@ -3867,6 +5933,19 @@
  static void
  su_on_complete(unsigned ep, unsigned status, uint32_t event)
  {
@@ -3427,7 +3452,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	uint32_t off = ep == 1u ? (su_ctrl == SU_CTRL_STATUS_IN ? 384u :
  	    (su_ctrl == 2u && su_cfg ? 512u : 128u)) :
  	    (su_ctrl == 4u ? 256u : 0u);
-@@ -3881,9 +5944,16 @@
+@@ -3881,9 +5960,16 @@
  	ctrl = t[3];
  	trbsts = (size >> 28) & 15u;
  	remain = size & 0x00ffffffu;
@@ -3445,7 +3470,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		return;
  	}
  	if (ep == 1u && su_ctrl == 2u && su_in_active) {
-@@ -3900,7 +5970,7 @@
+@@ -3900,7 +5986,7 @@
  		}
  			if ((ctrl & 1u) == 0 && trbsts == 0u && remain == 0u &&
  		    (status & 1u) == 0) {
@@ -3454,7 +3479,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  			    su_in_len < su_host_len) {
  				volatile uint32_t *z = (volatile uint32_t *)(su_trb +
  				    (su_cfg ? 512u : 128u));
-@@ -4007,26 +6077,6 @@
+@@ -4007,26 +6093,6 @@
  		}
  		return;
  	}
@@ -3481,7 +3506,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static void
-@@ -4120,10 +6170,9 @@
+@@ -4120,10 +6186,9 @@
  	 * Control-Setup is TRBCTL 2. TRBSTS 0 is a completed transfer.
  	 * Endpoint 0 and su_ctrl 0 are not enough.
  	 */
@@ -3495,7 +3520,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	}
  	su_decode_setup(b);
  }
-@@ -4225,6 +6274,564 @@
+@@ -4225,6 +6290,564 @@
  		su_drain_took++;
  		n++;
  	}
@@ -4060,7 +4085,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  }
  
  static int
-@@ -4295,17 +6902,31 @@
+@@ -4295,17 +6918,31 @@
  	 * this worker, sleeping between polls instead of spinning on a CPU. */
  	for (;;) {
  		uint64_t deadline;
@@ -4096,7 +4121,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  		(void)assert_wait_deadline(&poll_wait, THREAD_UNINT, deadline);
  		thread_block(THREAD_CONTINUE_NULL);
  	}
-@@ -4322,7 +6943,7 @@
+@@ -4322,7 +6959,7 @@
  			return -1;
  	}
  	su_usb_read_id();
@@ -4105,7 +4130,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	id = su_rd(su_dwc, 0xc120);
  	printf("SONGYUAN DWC3: GSNPSID=%08x\n", id);
  	if (id != 0x33313130u) {
-@@ -4369,12 +6990,12 @@
+@@ -4369,12 +7006,12 @@
  	gctl = (gctl & ~((3u << 12) | (1u << 1))) | (2u << 12);
  	su_wr(su_dwc, 0xc110, gctl);
  	dcfg = su_rd(su_dwc, 0xc700);
@@ -4120,7 +4145,7 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
  	    (dcfg & (1u << 22)) != 0) {
  		printf("SONGYUAN DWC3: DEVICE_MODE_FAIL gctl=%08x dcfg=%08x\n",
  		    gctl, dcfg);
-@@ -4418,313 +7039,61 @@
+@@ -4418,313 +7055,61 @@
  	    su_rd(su_dwc, 0xc81c), su_rd(su_dwc, 0xc704));
  }
  
@@ -5187,7 +5212,26 @@ diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
 diff --git a/bsd/dev/pandora_adsp.c b/bsd/dev/pandora_adsp.c
 --- a/bsd/dev/pandora_adsp.c
 +++ b/bsd/dev/pandora_adsp.c
-@@ -1865,6 +1865,22 @@
+@@ -1676,8 +1676,8 @@
+ 	const char *name;
+ } bm_props[] = {
+ 	{0x2027, "pack_vbat"}, {0x2028, "pack_ibat"}, {0x202b, "pack_tbat"}, {0x2001, "chg_status"},
+-	{0x2002, "chg_type"}, {0x0001, "usb_type"}, {0x20002, "bus_volt"}, {0x0004, "bus_curr"},
+-	{0x0003, "usb_sns_volt"}, {0x200c, "vsys_volt"}, {0x2008, "input_current_limit"},
++	{0x2002, "chg_type"}, {0x0001, "usb_type"}, {0x20002, "bus_volt"}, {0x20004, "bus_curr"},
++	{0x20003, "usb_sns_volt"}, {0x200c, "vsys_volt"}, {0x2008, "input_current_limit"},
+ };
+ #define BM_PROPS (sizeof(bm_props) / sizeof(bm_props[0]))
+ 
+@@ -1703,6 +1703,7 @@
+ LCK_MTX_DECLARE(ad_batt_lock, &ad_batt_grp);
+ static struct pandora_battery ad_batt;   /* what pandora_battery_get hands out (nothing valid yet) */
+ #define BM_BUS_VOLT      0x20002u        /* bus_volt, µV (spk1: about 5 000 000 on the PC's USB) */
++#define BM_BUS_CURR      0x20004u        /* bus_curr, same property as qcom_subpmic_get_bus_curr */
+ #define AD_BUS_FRESH_MS  60000u
+ #define AD_BUS_ON_UV     4000000         /* spk6: unplugged 26 000-38 000, plugged 4 708 000-5 013 000 */
+ static int32_t ad_bus_uv = -1;           /* the last MCA pass's bus voltage, -1 unknown */
+@@ -1865,6 +1866,22 @@
  		bm.passes++;
  		printf("PANDORA SOCCP: MCA pass %u at %llu ms:%s (answers %u, timeouts %u)\n", bm.passes, ad_ms(ed_soccp.t0),
  		    bm.line, bm.answers, bm.timeouts);
@@ -5199,7 +5243,7 @@ diff --git a/bsd/dev/pandora_adsp.c b/bsd/dev/pandora_adsp.c
 +					bus_volt = bm.value[j];
 +					have_volt = 1;
 +				}
-+				if (bm_props[j].prop == 0x0004u && bm.ok[j]) {
++				if (bm_props[j].prop == BM_BUS_CURR && bm.ok[j]) {
 +					bus_curr = bm.value[j];
 +					have_curr = 1;
 +				}
@@ -5210,7 +5254,7 @@ diff --git a/bsd/dev/pandora_adsp.c b/bsd/dev/pandora_adsp.c
  		for (unsigned i = 0; i < BM_PROPS; i++) {
  			if (bm_props[i].prop == BM_BUS_VOLT) {
  				lck_mtx_lock(&ad_batt_lock);
-@@ -2292,6 +2308,9 @@
+@@ -2292,6 +2309,9 @@
  	(void)PE_parse_boot_argn("pandora_adsp_delay", &delay_s, sizeof(delay_s));
  	(void)PE_parse_boot_argn("pandora_battery", &battery, sizeof(battery));
  	(void)PE_parse_boot_argn("pandora_battery_delay", &bdelay_s, sizeof(bdelay_s));
@@ -5220,7 +5264,7 @@ diff --git a/bsd/dev/pandora_adsp.c b/bsd/dev/pandora_adsp.c
  	(void)PE_parse_boot_argn("pandora_spk", &spk.level, sizeof(spk.level));
  	if (mode < 2) {
  		spk.level = 0;                     /* the speakers need the DSP */
-@@ -2371,6 +2390,9 @@
+@@ -2371,6 +2391,9 @@
  	int on = 0, battery = 0;
  	(void)PE_parse_boot_argn("pandora_adsp", &on, sizeof(on));
  	(void)PE_parse_boot_argn("pandora_battery", &battery, sizeof(battery));
