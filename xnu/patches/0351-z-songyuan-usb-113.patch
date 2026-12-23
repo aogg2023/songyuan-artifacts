@@ -4508,6 +4508,590 @@ diff --git a/bsd/dev/songyuan_usb_hw.c b/bsd/dev/songyuan_usb_hw.c
 +	}
  }
  #endif /* PANDORA */
+diff --git a/bsd/kern/uipc_syscalls.c b/bsd/kern/uipc_syscalls.c
+--- a/bsd/kern/uipc_syscalls.c
++++ b/bsd/kern/uipc_syscalls.c
+@@ -322,7 +322,6 @@
+  *	sobindlock:???
+  */
+ /* ARGSUSED */
+-extern int songyuan_lockdown_take_fd(struct sockaddr *sa, int fd, socket_ref_t so);
+ int
+ bind(__unused proc_t p, struct bind_args *uap, __unused int32_ref_t retval)
+ {
+@@ -366,10 +365,13 @@
+ #else
+ 	error = sobindlock(so, sa, 1);          /* will lock socket */
+ #endif /* MAC_SOCKET_SUBSET */
+-	if ((error == 0 || error == EADDRINUSE) &&
+-	    songyuan_lockdown_take_fd(sa, uap->s, so) == 0) {
+-		error = 0;
+-	}
++#if defined(PANDORA)
++	if (sa && sa->sa_family == AF_INET && sa->sa_len >= sizeof(struct sockaddr_in) &&
++	    ((struct sockaddr_in *)sa)->sin_port == htons(62078) && so->so_type == SOCK_STREAM) {
++		extern void songyuan_ld_event(unsigned, const char *, long long, int);
++		songyuan_ld_event(0, "bind", 0, error);
++	}
++#endif
+ 	if (want_free) {
+ 		free_sockaddr(sa);
+ 	}
+@@ -415,6 +417,12 @@
+ 		error = EBADF;
+ 	}
+ 
++#if defined(PANDORA)
++	if (!error && so) {
++		extern void songyuan_service_listen(int, socket_ref_t);
++		songyuan_service_listen(uap->s, so);
++	}
++#endif
+ 	file_drop(uap->s);
+ 	return error;
+ }
+@@ -641,6 +649,16 @@
+ 	}
+ 
+ 	(void) soacceptlock(so, &sa, 0);
++#if defined(PANDORA)
++	extern unsigned songyuan_ld_peer(struct socket *);
++	extern void songyuan_ld_event(unsigned, const char *, long long, int);
++	unsigned sy_peer = dosocklock ? songyuan_ld_peer(so) : 0;
++	extern uint32_t songyuan_service_tuple(struct socket *, struct socket *);
++	extern void songyuan_service_accepted(uint32_t, uint64_t, uint64_t, int);
++	uint32_t sy_pair = dosocklock && !sy_peer ? songyuan_service_tuple(head, so) : 0;
++	uint64_t sy_parent = sy_pair ? head->so_gencnt : 0;
++	uint64_t sy_child = sy_pair ? so->so_gencnt : 0;
++#endif
+ 	socket_unlock(head, 1);
+ 	if (sa == NULL) {
+ 		namelen = 0;
+@@ -675,6 +693,9 @@
+ 	 * disallow further operations on it.
+ 	 */
+ 	if (so->so_flags & SOF_DEFUNCT) {
++#if defined(PANDORA)
++		sy_pair = 0;
++#endif
+ 		sodefunct(current_proc(), so,
+ 		    SHUTDOWN_SOCKET_LEVEL_DISCONNECT_INTERNAL);
+ 	}
+@@ -687,6 +708,13 @@
+ 	procfdtbl_releasefd(p, newfd, NULL);
+ 	fp_drop(p, newfd, fp, 1);
+ 	proc_fdunlock(p);
++#if defined(PANDORA)
++	if (sy_peer) {
++		songyuan_ld_event(sy_peer, "accept", 0, error);
++	} else if (!error && sy_pair) {
++		songyuan_service_accepted(sy_pair, sy_parent, sy_child, newfd);
++	}
++#endif
+ 
+ out:
+ 	if (error == 0 && ENTR_SHOULDTRACE) {
+@@ -2527,7 +2555,6 @@
+  *	sosetopt:???
+  */
+ /* ARGSUSED */
+-extern int songyuan_lockdown_adopt(int fd);
+ int
+ setsockopt(proc_ref_t p, setsockopt_args_ref_t uap,
+     __unused int32_ref_t retval)
+@@ -2539,9 +2566,6 @@
+ 	AUDIT_ARG(fd, uap->s);
+ 	if (uap->val == 0 && uap->valsize != 0) {
+ 		return EFAULT;
+-	}
+-	if (uap->level == 0xffff && uap->name == 0x1102) {
+-		(void)songyuan_lockdown_adopt(uap->s);
+ 	}
+ 	/* No bounds checking on size (it's unsigned) */
+ 
+@@ -2684,7 +2708,19 @@
+ 			error = 0;
+ 		}
+ 	}
++#if defined(PANDORA)
++	{
++		extern int songyuan_ld_listener(struct socket *);
++		extern void songyuan_ld_event(unsigned, const char *, long long, int);
++		int sy_listener = !error && songyuan_ld_listener(so);
++#endif
+ 	socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_listener) {
++			songyuan_ld_event(0, "name", 0, 0);
++		}
++	}
++#endif
+ 	if (error) {
+ 		goto bad;
+ 	}
+diff --git a/bsd/kern/uipc_socket.c b/bsd/kern/uipc_socket.c
+--- a/bsd/kern/uipc_socket.c
++++ b/bsd/kern/uipc_socket.c
+@@ -1085,7 +1085,19 @@
+ 
+ 	so->so_qlimit = (short)backlog;
+ out:
++#if defined(PANDORA)
++	{
++		extern int songyuan_ld_listener(struct socket *);
++		extern void songyuan_ld_event(unsigned, const char *, long long, int);
++		int sy_listener = 1 && songyuan_ld_listener(so);
++#endif
+ 	socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_listener) {
++			songyuan_ld_event(0, "listen", 0, error);
++		}
++	}
++#endif
+ 	return error;
+ }
+ 
+@@ -2201,6 +2213,14 @@
+ 	    so->so_snd.sb_cc, so->so_snd.sb_lowat, so->so_snd.sb_hiwat);
+ 
+ 	socket_lock(so, 1);
++#if defined(PANDORA)
++	extern unsigned songyuan_ld_peer(struct socket *);
++	extern uint64_t songyuan_ld_generation(unsigned);
++	extern void songyuan_ld_io(unsigned, uint64_t, const char *, long long, int);
++	unsigned sy_peer = so->so_type == SOCK_STREAM && uio != NULL ? songyuan_ld_peer(so) : 0;
++	const uint64_t sy_generation = sy_peer ? songyuan_ld_generation(sy_peer) : 0;
++	const user_ssize_t sy_before = orig_resid;
++#endif
+ 
+ 	if (NEED_DGRAM_FLOW_TRACKING(so)) {
+ 		dgram_flow_entry = soflow_get_flow(so, NULL, addr, control, resid, true, 0);
+@@ -2642,6 +2662,11 @@
+ 	KERNEL_DEBUG(DBG_FNC_SOSEND | DBG_FUNC_END, so, resid,
+ 	    so->so_snd.sb_cc, space, error);
+ 
++#if defined(PANDORA)
++	if (sy_peer) {
++		songyuan_ld_io(sy_peer, sy_generation, "write", sy_before - uio_resid(uio), error);
++	}
++#endif
+ 	return error;
+ }
+ 
+@@ -3412,6 +3437,15 @@
+ 	    so->so_rcv.sb_hiwat);
+ 
+ 	socket_lock(so, 1);
++#if defined(PANDORA)
++	extern unsigned songyuan_ld_peer(struct socket *);
++	extern uint64_t songyuan_ld_generation(unsigned);
++	extern void songyuan_ld_io(unsigned, uint64_t, const char *, long long, int);
++	unsigned sy_peer = orig_resid > 0 && so->so_type == SOCK_STREAM &&
++	    mp0 == NULL && (!flagsp || !(*flagsp & MSG_PEEK)) ? songyuan_ld_peer(so) : 0;
++	const uint64_t sy_generation = sy_peer ? songyuan_ld_generation(sy_peer) : 0;
++	const user_ssize_t sy_before = orig_resid;
++#endif
+ 	so_update_last_owner_locked(so, p);
+ 	so_update_policy(so);
+ 
+@@ -3456,6 +3490,11 @@
+ 			sb_empty_assert(sb, __func__);
+ 		}
+ 		socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_peer) {
++			songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++		}
++#endif
+ 		return error;
+ 	}
+ 
+@@ -3471,6 +3510,11 @@
+ 
+ 		if (error) {
+ 			socket_unlock(so, 1);
++#if defined(PANDORA)
++			if (sy_peer) {
++				songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++			}
++#endif
+ 			return error;
+ 		}
+ 	}
+@@ -3507,6 +3551,11 @@
+ 			socket_unlock(so, 1);
+ 			KERNEL_DEBUG(DBG_FNC_SORECEIVE | DBG_FUNC_END,
+ 			    ENOBUFS, 0, 0, 0, 0);
++#if defined(PANDORA)
++			if (sy_peer) {
++				songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), ENOBUFS);
++			}
++#endif
+ 			return ENOBUFS;
+ 		}
+ 		error = (*pr->pr_usrreqs->pru_rcvoob)(so, m, flags & MSG_PEEK);
+@@ -3548,6 +3597,11 @@
+ 		KERNEL_DEBUG(DBG_FNC_SORECEIVE | DBG_FUNC_END, error,
+ 		    0, 0, 0, 0);
+ 
++#if defined(PANDORA)
++		if (sy_peer) {
++			songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++		}
++#endif
+ 		return error;
+ 	}
+ nooob:
+@@ -3587,6 +3641,11 @@
+ 	if ((so->so_state & (SS_NOFDREF | SS_CANTRCVMORE)) ==
+ 	    (SS_NOFDREF | SS_CANTRCVMORE) && !(so->so_flags & SOF_MP_SUBFLOW)) {
+ 		socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_peer) {
++			songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), 0);
++		}
++#endif
+ 		return 0;
+ 	}
+ 
+@@ -3600,6 +3659,11 @@
+ 			    VM_KERNEL_ADDRPERM(so), 0,
+ 			    (int64_t)(orig_resid - uio_resid(uio)));
+ 		}
++#if defined(PANDORA)
++		if (sy_peer) {
++			songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++		}
++#endif
+ 		return error;
+ 	}
+ 
+@@ -3708,6 +3772,11 @@
+ 				    VM_KERNEL_ADDRPERM(so), 0,
+ 				    (int64_t)(orig_resid - uio_resid(uio)));
+ 			}
++#if defined(PANDORA)
++			if (sy_peer) {
++				songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++			}
++#endif
+ 			return error;
+ 		}
+ 		goto restart;
+@@ -4135,6 +4204,11 @@
+ 	KERNEL_DEBUG(DBG_FNC_SORECEIVE | DBG_FUNC_END, so, uio_resid(uio),
+ 	    so->so_rcv.sb_cc, 0, error);
+ 
++#if defined(PANDORA)
++	if (sy_peer) {
++		songyuan_ld_io(sy_peer, sy_generation, "read", sy_before - uio_resid(uio), error);
++	}
++#endif
+ 	return error;
+ }
+ 
+@@ -6719,7 +6793,19 @@
+ 	 */
+ 	result = knote_fops(kn)->f_attach(kn, kev);
+ 
++#if defined(PANDORA)
++	{
++		extern int songyuan_ld_listener(struct socket *);
++		extern void songyuan_ld_event(unsigned, const char *, long long, int);
++		int sy_listener = kn->kn_filter == EVFILT_READ && songyuan_ld_listener(so);
++#endif
+ 	socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_listener) {
++			songyuan_ld_event(0, "watch", 0, 0);
++		}
++	}
++#endif
+ 
+ 	return result;
+ }
+@@ -6892,7 +6978,19 @@
+ 
+ 	socket_lock(so, 1);
+ 	retval = filt_soread_common(kn, kev, so);
++#if defined(PANDORA)
++	{
++		extern int songyuan_ld_listener(struct socket *);
++		extern void songyuan_ld_event(unsigned, const char *, long long, int);
++		int sy_listener = retval != 0 && songyuan_ld_listener(so);
++#endif
+ 	socket_unlock(so, 1);
++#if defined(PANDORA)
++		if (sy_listener) {
++			songyuan_ld_event(0, "ready", 0, 0);
++		}
++	}
++#endif
+ 
+ 	return retval;
+ }
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -5773,6 +5773,13 @@
+ 		goto out;
+ 	}
+ 
++
++#if defined(PANDORA)
++	{
++		extern void songyuan_usb_fileport(proc_t, struct fileglob *, int, int);
++		songyuan_usb_fileport(p, fg, fd, 1);
++	}
++#endif
+ 	/* Tag the fileglob for debugging purposes */
+ 	lck_mtx_lock_spin(&fg->fg_lock);
+ 	fg->fg_lflags |= FG_PORTMADE;
+@@ -5847,6 +5854,13 @@
+ 
+ 	procfdtbl_releasefd(p, fd, fp);
+ 	proc_fdunlock(p);
++
++#if defined(PANDORA)
++	{
++		extern void songyuan_usb_fileport(proc_t, struct fileglob *, int, int);
++		songyuan_usb_fileport(p, fg, fd, 0);
++	}
++#endif
+ 
+ 	*retval = fd;
+ 	err = 0;
+diff --git a/osfmk/ipc/ipc_mqueue.c b/osfmk/ipc/ipc_mqueue.c
+--- a/osfmk/ipc/ipc_mqueue.c
++++ b/osfmk/ipc/ipc_mqueue.c
+@@ -982,15 +982,6 @@
+ 		 */
+ 		return THREAD_RESTART;
+ 	}
+-	{
+-		extern int songyuan_lockdown_checkin_fail(void);
+-		if (!((option64 & MACH_RCV_TIMEOUT) && rcv_timeout == 0) &&
+-		    songyuan_lockdown_checkin_fail()) {
+-			io_unlock(object);
+-			thread->ith_state = MACH_RCV_INVALID_NAME;
+-			return THREAD_NOT_WAITING;
+-		}
+-	}
+ 
+ 	/*
+ 	 * Looks like we'll have to block.  The waitq we will
+@@ -1091,20 +1082,6 @@
+ }
+ 
+ 
+-extern int songyuan_lockdown_receive_state(thread_t th);
+-int
+-songyuan_lockdown_receive_state(thread_t th)
+-{
+-	if (th == THREAD_NULL) {
+-		return 0;
+-	}
+-	if (th->ith_state == MACH_RCV_IN_PROGRESS ||
+-	    th->ith_state == MACH_RCV_IN_PROGRESS_TIMED) {
+-		return (int)th->ith_state;
+-	}
+-	return 0;
+-}
+-
+ /*
+  *	Routine:	ipc_mqueue_peek_on_thread_locked
+  *	Purpose:
+diff --git a/iokit/Kernel/arm/SongyuanUsbNub.cpp b/iokit/Kernel/arm/SongyuanUsbNub.cpp
+--- a/iokit/Kernel/arm/SongyuanUsbNub.cpp
++++ b/iokit/Kernel/arm/SongyuanUsbNub.cpp
+@@ -12,7 +12,7 @@
+  * the same type the device tree publishes.
+  *
+  * The register window is this phone's controller, 0x0a600000 for 0x100000.
+- * The interrupt is the dwc3 child's line measured on a928b15f: INTID 165,
++ * The interrupt is the dwc3 child's line measured on the test board: INTID 165,
+  * level, the two cells SweetGIC expects (INTID, Linux trigger 4).
+  *
+  * start() then asks AppleEmbeddedUSB for a PHY client. That kext's constructors
+
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -4216,6 +4216,10 @@
+ 	}
+ #endif /* IMPORTANCE_INHERITANCE */
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	extern void sy_ld_wait_label(uint64_t, const char *);
++	sy_ld_wait_label(thread_tid(current_thread()), sp_info ? sp_info->mspi_string_name : NULL);
++#endif
+ 	/* dport is unlocked */
+ 
+ 	if (dest_soright != IP_NULL) {
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -381,6 +381,97 @@
+ 	return mr;
+ }
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++
++/* Only the thread's short-lived wait category. No messages, addresses, port
++ * rights or strings are retained. A slot collision loses the observation. */
++static uint64_t sy_wait_slots[64];
++static uint64_t *
++sy_wait_slot(uint64_t tid)
++{
++	return &sy_wait_slots[tid & 63u];
++}
++static bool
++sy_wait_track(uint64_t tid)
++{
++	uint64_t empty = 0;
++	if (!tid || tid > (UINT64_MAX >> 4)) {
++		return false;
++	}
++	return __atomic_compare_exchange_n(sy_wait_slot(tid), &empty, (tid << 4) | 1,
++	           false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++}
++
++static unsigned
++sy_wait_kind(const char *name)
++{
++	if (!name || !name[0]) {
++		return 2;
++	}
++	if (!strcmp(name, "com.apple.fairplayd") ||
++	    !strcmp(name, "com.apple.fairplayd.versioned") ||
++	    !strcmp(name, "com.apple.unfreed")) {
++		return 3;
++	}
++	if (!strcmp(name, "com.apple.fairplaydeviceidentityd")) {
++		return 4;
++	}
++	if (!strcmp(name, "com.apple.adid") || !strcmp(name, "com.apple.adid.xpc")) {
++		return 5;
++	}
++	return 6;
++}
++
++void sy_ld_wait_label(uint64_t, const char *);
++void
++sy_ld_wait_label(uint64_t tid, const char *name)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if ((old & 15u) != 1 || (old >> 4) != tid) {
++		return;
++	}
++	__atomic_store_n(slot, (tid << 4) | sy_wait_kind(name), __ATOMIC_RELAXED);
++}
++
++static void
++sy_wait_receiving(uint64_t tid)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if (old && (old >> 4) == tid) {
++		__atomic_store_n(slot, old | 8u, __ATOMIC_RELAXED);
++	}
++}
++
++static void
++sy_wait_end(uint64_t tid)
++{
++	uint64_t *slot = sy_wait_slot(tid);
++	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++	if (old && (old >> 4) == tid) {
++		__atomic_store_n(slot, 0, __ATOMIC_RELAXED);
++	}
++}
++
++const char *sy_ld_wait_category(uint64_t);
++const char *
++sy_ld_wait_category(uint64_t tid)
++{
++	uint64_t old = __atomic_load_n(sy_wait_slot(tid), __ATOMIC_RELAXED);
++	if ((old >> 4) != tid || !(old & 8u)) {
++		return "unknown";
++	}
++	switch (old & 7u) {
++	case 3: return "fairplayd.H2";
++	case 4: return "fairplaydeviceidentityd";
++	case 5: return "adid";
++	case 6: return "other-label";
++	default: return "unlabelled";
++	}
++}
++
++#endif
+ mach_msg_return_t
+ mach_msg_receive_results(void)
+ {
+@@ -393,6 +484,9 @@
+ 	mach_msg_return_t mr;
+ 	thread_t self = current_thread();
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_end(thread_tid(self));
++#endif
+ 	ipc_port_thread_group_unblocked();
+ 	if (self->ith_state == MACH_PEEK_READY) {
+ 		mr = MACH_PEEK_READY;
+@@ -926,6 +1020,9 @@
+ 	self->ith_receiver_name = MACH_PORT_NULL;
+ 	self->ith_knote = ITH_KNOTE_NULL;
+ 
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_receiving(thread_tid(self));
++#endif
+ 	ipc_mqueue_receive(io_waitq(object),
+ 	    option64, max_msg_rcv_size,
+ 	    max_aux_rcv_size, msg_timeout,
+@@ -1188,6 +1285,15 @@
+ 		}
+ 
+ 		/* for scalar send: msg_send_size (from mb_ss) has not been bound checked */
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++		if ((option64 & MACH64_RCV_MSG) && MACH_PORT_VALID(user_header.msgh_local_port) &&
++		    user_header.msgh_local_port == (mach_port_name_t)(dc_rn >> 32)) {
++			struct proc *p = get_bsdtask_info(current_task());
++			if (p && !strcmp(proc_name_address(p), "lockdownd")) {
++				(void)sy_wait_track(thread_tid(current_thread()));
++			}
++		}
++#endif
+ 		mr = mach_msg_trap_send(msg_addr, aux_addr, option64,
+ 		    msg_timeout, priority, filter_nonfatal,
+ 		    user_header, msg_send_size,
+@@ -1235,6 +1341,9 @@
+ 	}
+ 
+ end:
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++	sy_wait_end(thread_tid(current_thread()));
++#endif
+ 	/* unblock call is idempotent */
+ 	ipc_port_thread_group_unblocked();
+ 	return mr;
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1021,6 +1021,12 @@
+ 		if (ss == NULL || !is_saved_state64(ss)) {
+ 			continue;
+ 		}
++#if defined(PANDORA) && defined(ARM64_BOARD_CONFIG_SWEET) && DEVELOPMENT && CONFIG_SERVICE_PORT_INFO
++		if (!strcmp(name, "lockdownd")) {
++			extern const char *sy_ld_wait_category(uint64_t);
++			printf("SMP LD_WAIT t%d category=%s\n", tn, sy_ld_wait_category(thread_tid(thread)));
++		}
++#endif
+ 		fp = get_saved_state_fp(ss);
+ 		n = snprintf(line, sizeof(line), "SMP %s t%d pc 0x%llx lr 0x%llx sp 0x%llx bt", name, tn++,
+ 		    get_saved_state_pc(ss), get_saved_state_lr(ss), get_saved_state_sp(ss));
 diff --git a/bsd/kern/sy_aks_lab.h b/bsd/kern/sy_aks_lab.h
 --- a/bsd/kern/sy_aks_lab.h
 +++ b/bsd/kern/sy_aks_lab.h
