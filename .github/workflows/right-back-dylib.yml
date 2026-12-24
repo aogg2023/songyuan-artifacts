@@ -1,0 +1,37 @@
+name: right-back-dylib
+# Build libredwood-back.dylib for iOS 16 arm64. Sources are the copies in this repo.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            right-back
+          sparse-checkout-cone-mode: false
+
+      - name: Build the dylib
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$SDK" \
+            -dynamiclib -install_name /redwood/lib/libredwood-back.dylib \
+            -lobjc -fblocks -O2 \
+            -o libredwood-back.dylib \
+            right-back/inject_back.c right-back/inject_back_anim.m
+          file libredwood-back.dylib
+          shasum -a 256 libredwood-back.dylib | tee SHA256SUMS
+          ls -l libredwood-back.dylib
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: right-back-dylib
+          path: |
+            libredwood-back.dylib
+            SHA256SUMS
