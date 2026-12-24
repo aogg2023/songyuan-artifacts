@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: overlay
-          ref: 8222a3ca671af06f64fc286db4856bf8e19e0ce3
+          ref: 08e9210f2d378854cdaae7cbeafb22666b3882a2
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
