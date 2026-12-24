@@ -17,7 +17,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 150
     steps:
       - name: "Check out data-a-live (upstream; the fork does not carry tools/metal/m2v)"
