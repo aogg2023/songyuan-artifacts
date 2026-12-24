@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: aogg2023/data-a-live
-          ref: 8bf120fe6ea705434c9c7227bfc620ebe10ebdd5
+          ref: f0dd40fc6415d1cf85755b87748a6453d55f6333
           path: src
           persist-credentials: false
 
@@ -33,10 +33,10 @@ jobs:
 
       - name: Adapt the patches to songyuan
         run: |
-          test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "a811a68bede443d4705234f1da56abc57e55d643"
+          test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "0548d69c89f0c14aff98af3c4524b6bccecdadc5"
           cp -R src/xnu src/songyuan .
           python3 songyuan/adapt.py
-          test "$(shasum -a 256 xnu/patches/0351-pandora-usb.patch | cut -d ' ' -f 1)" = "175ff0528a47e6c2d6b27e6007ea745e4a5aaaa9fc2b54635537ee0d35fb9e62"
+          test "$(shasum -a 256 xnu/patches/0351-pandora-usb.patch | cut -d ' ' -f 1)" = "db53f6385e6787fc9ff606a564fe9a74c422d0e57908cd27615362be0ac6dc0a"
           test ! -e xnu/patches/0351-z-songyuan-usb-113.patch
           grep -c '1200' xnu/patches/0217-pandora-scanout.patch || true
           ls xnu/patches | tail -8
