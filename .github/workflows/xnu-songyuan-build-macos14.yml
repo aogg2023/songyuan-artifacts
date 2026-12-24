@@ -18,20 +18,11 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
-      - name: Check out the USB 113 patch
-        uses: actions/checkout@v4
-        with:
-          path: overlay
-          ref: 7b514461b5363ba3616e3c9628c885a95f9f54e6
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /xnu/patches/0351-z-songyuan-usb-113.patch
       - name: Check out the patch set
         uses: actions/checkout@v4
         with:
           repository: aogg2023/data-a-live
-          ref: 6cc15011a56984cce234ad6cee3722e1d2a578af
+          ref: 8bf120fe6ea705434c9c7227bfc620ebe10ebdd5
           path: src
           persist-credentials: false
 
@@ -42,12 +33,11 @@ jobs:
 
       - name: Adapt the patches to songyuan
         run: |
-          test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "e1d010912650ef4520273670d07efda970dce7fc"
+          test "$(git -C src hash-object --no-filters xnu/patches/0351-pandora-usb.patch)" = "a811a68bede443d4705234f1da56abc57e55d643"
           cp -R src/xnu src/songyuan .
-          test "$(git -C overlay hash-object --no-filters xnu/patches/0351-z-songyuan-usb-113.patch)" = "6fe4fee023873fb95f24bd2833fdded294481afc"
-          cp overlay/xnu/patches/0351-z-songyuan-usb-113.patch xnu/patches/0351-z-songyuan-usb-113.patch
           python3 songyuan/adapt.py
-          test "$(shasum -a 256 xnu/patches/0351-z-songyuan-usb-113.patch | cut -d ' ' -f 1)" = "9bc08967736b28d62eca19f843b7757a17d6cf2c844e2fc952016a9a28a1e568"
+          test "$(shasum -a 256 xnu/patches/0351-pandora-usb.patch | cut -d ' ' -f 1)" = "175ff0528a47e6c2d6b27e6007ea745e4a5aaaa9fc2b54635537ee0d35fb9e62"
+          test ! -e xnu/patches/0351-z-songyuan-usb-113.patch
           grep -c '1200' xnu/patches/0217-pandora-scanout.patch || true
           ls xnu/patches | tail -8
 
