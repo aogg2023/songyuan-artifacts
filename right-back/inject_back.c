@@ -11,8 +11,9 @@ struct rb_rect_s {
 	double x, y, w, h;
 };
 
-extern void objc_msgSend_stret(void);
 extern void objc_addLoadImageFunc(void (*func)(const struct mach_header *));
+extern id objc_retain(id obj);
+extern void objc_release(id obj);
 extern void rb_animate(id ctx, id from, id to, id container, struct rb_rect_s off);
 
 typedef struct {
@@ -130,23 +131,17 @@ msg_point(id obj, const char *name, id view)
 static struct rb_rect_s
 msg_rect_id(id obj, const char *name, id arg)
 {
-	struct rb_rect_s rect;
-	void (*fn)(struct rb_rect_s *, id, SEL, id) =
-	    (void (*)(struct rb_rect_s *, id, SEL, id))objc_msgSend_stret;
+	struct rb_rect_s (*fn)(id, SEL, id) = (struct rb_rect_s (*)(id, SEL, id))objc_msgSend;
 
-	fn(&rect, obj, sel_registerName(name), arg);
-	return rect;
+	return fn(obj, sel_registerName(name), arg);
 }
 
 static struct rb_rect_s
 frame_of(id view)
 {
-	struct rb_rect_s rect;
-	void (*fn)(struct rb_rect_s *, id, SEL) =
-	    (void (*)(struct rb_rect_s *, id, SEL))objc_msgSend_stret;
+	struct rb_rect_s (*fn)(id, SEL) = (struct rb_rect_s (*)(id, SEL))objc_msgSend;
 
-	fn(&rect, view, sel_registerName("frame"));
-	return rect;
+	return fn(view, sel_registerName("frame"));
 }
 
 static void
@@ -475,8 +470,8 @@ attach(id nav)
 	st->proxy = ((id (*)(id, SEL))objc_msgSend)(
 	    ((id (*)(id, SEL))objc_msgSend)((id)proxy_class, sel_registerName("alloc")),
 	    sel_registerName("init"));
-	objc_setAssociatedObject(nav, &k_state, st, OBJC_ASSOCIATION_ASSIGN);
-	objc_setAssociatedObject(st->proxy, &k_state, st, OBJC_ASSOCIATION_ASSIGN);
+	objc_setAssociatedObject(nav, &k_state, (id)st, OBJC_ASSOCIATION_ASSIGN);
+	objc_setAssociatedObject(st->proxy, &k_state, (id)st, OBJC_ASSOCIATION_ASSIGN);
 	current = msg(nav, "delegate");
 	if (current != NULL) {
 		st->forward = objc_retain(current);
