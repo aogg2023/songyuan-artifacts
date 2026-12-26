@@ -548,8 +548,8 @@ probe_wanted(const char *name)
 	return strcmp(name, "Music") == 0 || strcmp(name, "Podcasts") == 0 ||
 	    strcmp(name, "MusicWidgets") == 0 || strcmp(name, "Camera") == 0 ||
 	    strcmp(name, "FaceTime") == 0 || strcmp(name, "mediaserverd") == 0 ||
-	    strcmp(name, "Photos") == 0 || strcmp(name, "Measure") == 0 ||
-	    strcmp(name, "Magnifier") == 0;
+	    strcmp(name, "Photos") == 0 || strcmp(name, "MobileSlideShow") == 0 ||
+	    strcmp(name, "Measure") == 0 || strcmp(name, "Magnifier") == 0;
 }
 
 static int
@@ -626,6 +626,43 @@ probe_later(void *ctx)
 	}
 	if (strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0 ||
 	    strcmp(exe, "MusicWidgets") == 0) {
+		id mlcls;
+		id ml3;
+		id shared_path;
+		id db_path;
+		int unit;
+		int exists;
+
+		(void)dlopen("/System/Library/PrivateFrameworks/MusicLibrary.framework/MusicLibrary",
+		    RTLD_NOW);
+		mlcls = (id)objc_getClass("ML3MusicLibrary");
+		shared_path = mlcls != NULL ?
+		    ((id (*)(id, SEL))objc_msgSend)(mlcls,
+			sel_registerName("autoupdatingSharedLibraryPath")) : NULL;
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s sharedPath=%s\n",
+		    exe, ns_utf8(shared_path));
+		if (n > 0) {
+			say(line);
+		}
+		ml3 = NULL;
+		if (mlcls != NULL) {
+			ml3 = ((id (*)(id, SEL))objc_msgSend)(mlcls, sel_registerName("alloc"));
+			ml3 = ((id (*)(id, SEL, id, signed char))objc_msgSend)(ml3,
+			    sel_registerName("initWithPath:isUnitTesting:"), NULL, 1);
+		}
+		db_path = ml3 != NULL ? msg(ml3, "databasePath") : NULL;
+		unit = ml3 != NULL ? msg_bool(ml3, "isUnitTesting") : -1;
+		exists = 0;
+		if (db_path != NULL) {
+			exists = stat(ns_utf8(db_path), &st) == 0;
+		}
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s ml3=%d dbPath=%s unit=%d exists=%d\n",
+		    exe, ml3 != NULL, ns_utf8(db_path), unit, exists);
+		if (n > 0) {
+			say(line);
+		}
 		lib = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("MPMediaLibrary"),
 		    sel_registerName("defaultMediaLibrary"));
 		path = lib != NULL ? msg(lib, "databasePath") : NULL;
@@ -638,12 +675,40 @@ probe_later(void *ctx)
 		}
 		return;
 	}
-	if (strcmp(exe, "Photos") == 0) {
+	if (strcmp(exe, "Photos") == 0 || strcmp(exe, "MobileSlideShow") == 0) {
+		id phcls;
+		id library;
+		id assetcls;
+		id fetch;
+		unsigned long count;
+		long long lasize;
+
 		libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
+		lasize = libraryavailable ? (long long)st.st_size : -1;
 		photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d\n",
-		    exe, libraryavailable, photosdb);
+		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d lasize=%lld\n",
+		    exe, libraryavailable, photosdb, lasize);
+		if (n > 0) {
+			say(line);
+		}
+		(void)dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_NOW);
+		phcls = (id)objc_getClass("PHPhotoLibrary");
+		library = phcls != NULL ?
+		    ((id (*)(id, SEL))objc_msgSend)(phcls, sel_registerName("sharedPhotoLibrary")) : NULL;
+		assetcls = (id)objc_getClass("PHAsset");
+		fetch = NULL;
+		count = 0;
+		if (assetcls != NULL) {
+			fetch = ((id (*)(id, SEL, id))objc_msgSend)(assetcls,
+			    sel_registerName("fetchAssetsWithOptions:"), NULL);
+			if (fetch != NULL) {
+				count = msg_ulong(fetch, "count");
+			}
+		}
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s phlib=%d fetch=%d count=%lu\n",
+		    exe, library != NULL, fetch != NULL, count);
 		if (n > 0) {
 			say(line);
 		}
@@ -744,6 +809,20 @@ probe_a(void)
 	if (n > 0) {
 		say(line);
 	}
+	if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
+		int libraryavailable;
+		int photosdb;
+
+		libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
+		photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d\n",
+		    exe, libraryavailable, photosdb);
+		if (n > 0) {
+			say(line);
+		}
+		return;
+	}
 	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0 &&
 	    strcmp(exe, "Measure") != 0 && strcmp(exe, "Magnifier") != 0) {
 		return;
@@ -775,7 +854,12 @@ start(void)
 	ensure_shared_env();
 	probe_a();
 	if (probe_wanted(exe)) {
-		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
+		int64_t delay_ns = 4LL * NSEC_PER_SEC;
+
+		if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
+			delay_ns = 100LL * NSEC_PER_MSEC;
+		}
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, probe_later);
 	}
