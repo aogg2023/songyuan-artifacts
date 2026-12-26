@@ -588,7 +588,7 @@ probe_a(void)
 	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0) {
 		return;
 	}
-	res = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOResources"));
+	res = IOServiceGetMatchingService(0, IOServiceMatching("IOResources"));
 	ioresources = res != 0;
 	applecamerad = 0;
 	if (res != 0) {
