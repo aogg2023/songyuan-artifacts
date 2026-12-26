@@ -84,7 +84,14 @@ jobs:
             git -C "$1" fetch -q --depth 1 "$2" "$3"
             git -C "$1" checkout -q FETCH_HEAD
           }
-          fetch nativemetal https://github.com/UniXNU/NativeMetal.git "$NATIVEMETAL_SHA"
+          # UniXNU/NativeMetal c6d29ca is no longer on GitHub; data-a-live carries that tree.
+          if [ -d vendor/NativeMetal-c6d29ca ]; then
+            rm -rf nativemetal
+            cp -R vendor/NativeMetal-c6d29ca nativemetal
+            test -f nativemetal/NativeAdrenoMetalPlugin.mm
+          else
+            fetch nativemetal https://github.com/UniXNU/NativeMetal.git "$NATIVEMETAL_SHA"
+          fi
           fetch metal2vulkan https://github.com/steelbrain/metal2vulkan.git "$M2V_SHA"
           rm -rf unixnu/kits/AdrenoPM4
           fetch unixnu/kits/AdrenoPM4 https://github.com/UniXNU/AdrenoPM4.git "$ADRENOPM4_SHA"
