@@ -1,7 +1,11 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <pwd.h>
+#include <servers/bootstrap.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
@@ -542,7 +546,105 @@ probe_wanted(const char *name)
 {
 	return strcmp(name, "Music") == 0 || strcmp(name, "Podcasts") == 0 ||
 	    strcmp(name, "MusicWidgets") == 0 || strcmp(name, "Camera") == 0 ||
-	    strcmp(name, "FaceTime") == 0;
+	    strcmp(name, "FaceTime") == 0 || strcmp(name, "mediaserverd") == 0 ||
+	    strcmp(name, "Photos") == 0 || strcmp(name, "Measure") == 0 ||
+	    strcmp(name, "Magnifier") == 0;
+}
+
+static int
+image_loaded(const char *needle)
+{
+	uint32_t i;
+	uint32_t n = _dyld_image_count();
+
+	for (i = 0; i < n; i++) {
+		const char *image = _dyld_get_image_name(i);
+
+		if (image != NULL && strstr(image, needle) != NULL) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static const char *
+ns_utf8(id obj)
+{
+	const char *text;
+
+	if (obj == NULL) {
+		return "NULL";
+	}
+	text = ((const char *(*)(id, SEL))objc_msgSend)(obj, sel_registerName("UTF8String"));
+	return text != NULL ? text : "NULL";
+}
+
+static void
+probe_later(void *ctx)
+{
+	const char *exe = executable_name();
+	char line[240];
+	int n;
+	int cmcapture;
+	int fig;
+	mach_port_t port = MACH_PORT_NULL;
+	kern_return_t kr;
+	id lib;
+	id path;
+	id storage;
+	struct stat st;
+	int libraryavailable;
+	int photosdb;
+
+	(void)ctx;
+	if (strcmp(exe, "mediaserverd") == 0) {
+		cmcapture = image_loaded("CMCapture.framework/CMCapture");
+		fig = dlsym(RTLD_DEFAULT, "FigMediaServerStart") != NULL;
+		kr = bootstrap_look_up(bootstrap_port, "com.apple.coremedia.capturesource", &port);
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d fig=%d lookup=%d port=%u\n",
+		    exe, cmcapture, fig, (int)kr, (unsigned)port);
+		if (n > 0) {
+			say(line);
+		}
+		return;
+	}
+	if (strcmp(exe, "Camera") == 0 || strcmp(exe, "FaceTime") == 0 ||
+	    strcmp(exe, "Measure") == 0 || strcmp(exe, "Magnifier") == 0) {
+		cmcapture = image_loaded("CMCapture.framework/CMCapture");
+		kr = bootstrap_look_up(bootstrap_port, "com.apple.coremedia.capturesource", &port);
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d lookup=%d port=%u\n",
+		    exe, cmcapture, (int)kr, (unsigned)port);
+		if (n > 0) {
+			say(line);
+		}
+		return;
+	}
+	if (strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0 ||
+	    strcmp(exe, "MusicWidgets") == 0) {
+		lib = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("MPMediaLibrary"),
+		    sel_registerName("defaultMediaLibrary"));
+		path = lib != NULL ? msg(lib, "databasePath") : NULL;
+		storage = lib != NULL ? msg(lib, "_MLCoreStorage") : NULL;
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s lib=%d path=%s storage=%d\n",
+		    exe, lib != NULL, ns_utf8(path), storage != NULL);
+		if (n > 0) {
+			say(line);
+		}
+		return;
+	}
+	if (strcmp(exe, "Photos") == 0) {
+		libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
+		photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d\n",
+		    exe, libraryavailable, photosdb);
+		if (n > 0) {
+			say(line);
+		}
+	}
 }
 
 static void
@@ -585,7 +687,8 @@ probe_a(void)
 	if (n > 0) {
 		say(line);
 	}
-	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0) {
+	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0 &&
+	    strcmp(exe, "Measure") != 0 && strcmp(exe, "Magnifier") != 0) {
 		return;
 	}
 	res = IOServiceGetMatchingService(0, IOServiceMatching("IOResources"));
@@ -611,5 +714,10 @@ static void
 start(void)
 {
 	probe_a();
+	if (probe_wanted(executable_name())) {
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, probe_later);
+	}
 	install_swizzle(NULL, 0);
 }
