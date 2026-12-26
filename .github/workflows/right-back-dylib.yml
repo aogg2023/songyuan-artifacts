@@ -21,9 +21,10 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$SDK" \
             -dynamiclib -install_name /redwood/lib/libredwood-back.dylib \
-            -lobjc -fblocks -O2 \
+            -lobjc -framework IOKit -framework CoreFoundation -fblocks -O2 \
             -o libredwood-back.dylib \
             right-back/inject_back.c right-back/inject_back_anim.m
+          codesign --force --sign - --identifier /redwood/lib/libredwood-back.dylib libredwood-back.dylib
           file libredwood-back.dylib
           shasum -a 256 libredwood-back.dylib | tee SHA256SUMS
           ls -l libredwood-back.dylib
