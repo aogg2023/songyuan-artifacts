@@ -584,7 +584,7 @@ static void
 probe_later(void *ctx)
 {
 	const char *exe = executable_name();
-	char line[240];
+	char line[320];
 	int n;
 	int cmcapture;
 	int fig;
@@ -662,6 +662,31 @@ probe_later(void *ctx)
 		    exe, ml3 != NULL, ns_utf8(db_path), unit, exists);
 		if (n > 0) {
 			say(line);
+		}
+		{
+			int p7b;
+			id reader;
+			int pathexists;
+			id langmgr;
+			id mgr;
+			id resources;
+			id lang;
+
+			p7b = stat("/var/mobile/Media/iTunes_Control/iTunes/MediaLibrary.p7b", &st) == 0;
+			reader = ml3 != NULL ? msg(ml3, "checkoutReaderConnection") : NULL;
+			pathexists = reader != NULL ? msg_bool(reader, "databasePathExists") : -1;
+			langmgr = (id)objc_getClass("ML3LanguageResourceManager");
+			mgr = langmgr != NULL ?
+			    ((id (*)(id, SEL))objc_msgSend)(langmgr,
+				sel_registerName("sharedResourceManager")) : NULL;
+			resources = mgr != NULL ? msg(mgr, "resources") : NULL;
+			lang = resources != NULL ? msg(resources, "canonicalLanguageIdentifier") : NULL;
+			n = snprintf(line, sizeof(line),
+			    "SONGYUAN PROBE_A: exe=%s p7b=%d reader=%d pathexists=%d lang=%s\n",
+			    exe, p7b, reader != NULL, pathexists, ns_utf8(lang));
+			if (n > 0) {
+				say(line);
+			}
 		}
 		lib = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("MPMediaLibrary"),
 		    sel_registerName("defaultMediaLibrary"));
@@ -856,7 +881,8 @@ start(void)
 	if (probe_wanted(exe)) {
 		int64_t delay_ns = 4LL * NSEC_PER_SEC;
 
-		if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
+		if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0 ||
+		    strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0) {
 			delay_ns = 100LL * NSEC_PER_MSEC;
 		}
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
