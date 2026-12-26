@@ -1,4 +1,9 @@
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <fcntl.h>
+#include <pwd.h>
+#include <stdint.h>
+#include <sys/stat.h>
 #include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -11,7 +16,6 @@ struct rb_rect_s {
 	double x, y, w, h;
 };
 
-extern void objc_addLoadImageFunc(void (*func)(const struct mach_header *));
 extern id objc_retain(id obj);
 extern void objc_release(id obj);
 extern void rb_animate(id ctx, id from, id to, id container, struct rb_rect_s off);
@@ -499,7 +503,7 @@ will_appear(id self, SEL cmd, signed char animated)
 }
 
 static void
-install_swizzle(const struct mach_header *header)
+install_swizzle(const struct mach_header *header, intptr_t slide)
 {
 	Class view_class, nav_class;
 	Method appear, set_delegate_method;
@@ -507,6 +511,7 @@ install_swizzle(const struct mach_header *header)
 	int n;
 
 	(void)header;
+	(void)slide;
 	if (swizzled) {
 		return;
 	}
@@ -532,10 +537,79 @@ install_swizzle(const struct mach_header *header)
 	}
 }
 
+static int
+probe_wanted(const char *name)
+{
+	return strcmp(name, "Music") == 0 || strcmp(name, "Podcasts") == 0 ||
+	    strcmp(name, "MusicWidgets") == 0 || strcmp(name, "Camera") == 0 ||
+	    strcmp(name, "FaceTime") == 0;
+}
+
+static void
+probe_a(void)
+{
+	const char *exe = executable_name();
+	const char *env;
+	struct passwd *pw;
+	struct stat st;
+	char line[240];
+	int n;
+	int db_ok;
+	int passwd_ok;
+	io_service_t res;
+	CFTypeRef prop;
+	int ioresources;
+	int applecamerad;
+
+	if (!probe_wanted(exe)) {
+		return;
+	}
+	env = getenv("IPHONE_SHARED_RESOURCES_DIRECTORY");
+	n = snprintf(line, sizeof(line), "SONGYUAN PROBE_A: exe=%s env=%s\n",
+	    exe, env != NULL ? env : "NULL");
+	if (n > 0) {
+		say(line);
+	}
+	pw = getpwuid(501);
+	n = snprintf(line, sizeof(line), "SONGYUAN PROBE_A: exe=%s pw501=%s dir=%s\n",
+	    exe,
+	    (pw != NULL && pw->pw_name != NULL) ? pw->pw_name : "NULL",
+	    (pw != NULL && pw->pw_dir != NULL) ? pw->pw_dir : "NULL");
+	if (n > 0) {
+		say(line);
+	}
+	db_ok = stat("/var/mobile/Media/iTunes_Control/iTunes/MediaLibrary.sqlitedb", &st) == 0;
+	passwd_ok = stat("/private/etc/passwd", &st) == 0;
+	n = snprintf(line, sizeof(line), "SONGYUAN PROBE_A: exe=%s db=%d passwd=%d\n",
+	    exe, db_ok, passwd_ok);
+	if (n > 0) {
+		say(line);
+	}
+	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0) {
+		return;
+	}
+	res = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOResources"));
+	ioresources = res != 0;
+	applecamerad = 0;
+	if (res != 0) {
+		prop = IORegistryEntryCreateCFProperty(res, CFSTR("applecamerad"), kCFAllocatorDefault, 0);
+		if (prop != NULL) {
+			applecamerad = (CFGetTypeID(prop) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)prop)) ? 1 : 2;
+			CFRelease(prop);
+		}
+		IOObjectRelease(res);
+	}
+	n = snprintf(line, sizeof(line), "SONGYUAN PROBE_A: exe=%s ioresources=%d applecamerad=%d\n",
+	    exe, ioresources, applecamerad);
+	if (n > 0) {
+		say(line);
+	}
+}
+
 __attribute__((constructor))
 static void
 start(void)
 {
-	objc_addLoadImageFunc(install_swizzle);
-	install_swizzle(NULL);
+	probe_a();
+	install_swizzle(NULL, 0);
 }
