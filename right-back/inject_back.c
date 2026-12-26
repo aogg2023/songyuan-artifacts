@@ -651,6 +651,60 @@ probe_later(void *ctx)
 }
 
 static void
+ensure_shared_env(void)
+{
+	const char *env = getenv("IPHONE_SHARED_RESOURCES_DIRECTORY");
+	char line[160];
+	int n;
+
+	if (env != NULL && env[0] != '\0') {
+		return;
+	}
+	if (setenv("IPHONE_SHARED_RESOURCES_DIRECTORY", "/var/mobile", 1) != 0) {
+		return;
+	}
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s shared=/var/mobile\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
+start_capture_servers(void *ctx)
+{
+	void *handle;
+	void (*fn)(void);
+	char line[200];
+	int n;
+	int lookup;
+	mach_port_t port = MACH_PORT_NULL;
+	mach_port_t bp = MACH_PORT_NULL;
+
+	(void)ctx;
+	handle = dlopen("/System/Library/PrivateFrameworks/CMCaptureCore.framework/CMCaptureCore",
+	    RTLD_NOW);
+	fn = NULL;
+	if (handle != NULL) {
+		fn = (void (*)(void))dlsym(handle, "FigStartCaptureServers");
+	}
+	if (fn == NULL) {
+		fn = (void (*)(void))dlsym(RTLD_DEFAULT, "FigStartCaptureServers");
+	}
+	if (fn != NULL) {
+		fn();
+	}
+	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
+	lookup = bootstrap_look_up(bp, "com.apple.coremedia.capturesource", &port);
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=mediaserverd FigStartCaptureServers=%d lookup=%d port=%u\n",
+	    fn != NULL, lookup, (unsigned)port);
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
 probe_a(void)
 {
 	const char *exe = executable_name();
@@ -716,11 +770,23 @@ __attribute__((constructor))
 static void
 start(void)
 {
+	const char *exe = executable_name();
+
+	ensure_shared_env();
 	probe_a();
-	if (probe_wanted(executable_name())) {
+	if (strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0 ||
+	    strcmp(exe, "MusicWidgets") == 0) {
+		probe_later(NULL);
+	}
+	if (probe_wanted(exe)) {
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, probe_later);
+	}
+	if (strcmp(exe, "mediaserverd") == 0) {
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, start_capture_servers);
 	}
 	install_swizzle(NULL, 0);
 }
