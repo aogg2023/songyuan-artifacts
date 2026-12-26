@@ -5,7 +5,6 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <pwd.h>
-#include <servers/bootstrap.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
@@ -15,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
 
 struct rb_rect_s {
 	double x, y, w, h;
@@ -595,12 +596,14 @@ probe_later(void *ctx)
 	struct stat st;
 	int libraryavailable;
 	int photosdb;
+	mach_port_t bp = MACH_PORT_NULL;
 
 	(void)ctx;
+	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
 	if (strcmp(exe, "mediaserverd") == 0) {
 		cmcapture = image_loaded("CMCapture.framework/CMCapture");
 		fig = dlsym(RTLD_DEFAULT, "FigMediaServerStart") != NULL;
-		kr = bootstrap_look_up(bootstrap_port, "com.apple.coremedia.capturesource", &port);
+		kr = bootstrap_look_up(bp, "com.apple.coremedia.capturesource", &port);
 		n = snprintf(line, sizeof(line),
 		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d fig=%d lookup=%d port=%u\n",
 		    exe, cmcapture, fig, (int)kr, (unsigned)port);
@@ -612,7 +615,7 @@ probe_later(void *ctx)
 	if (strcmp(exe, "Camera") == 0 || strcmp(exe, "FaceTime") == 0 ||
 	    strcmp(exe, "Measure") == 0 || strcmp(exe, "Magnifier") == 0) {
 		cmcapture = image_loaded("CMCapture.framework/CMCapture");
-		kr = bootstrap_look_up(bootstrap_port, "com.apple.coremedia.capturesource", &port);
+		kr = bootstrap_look_up(bp, "com.apple.coremedia.capturesource", &port);
 		n = snprintf(line, sizeof(line),
 		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d lookup=%d port=%u\n",
 		    exe, cmcapture, (int)kr, (unsigned)port);
