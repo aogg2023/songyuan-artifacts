@@ -774,19 +774,10 @@ start(void)
 
 	ensure_shared_env();
 	probe_a();
-	if (strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0 ||
-	    strcmp(exe, "MusicWidgets") == 0) {
-		probe_later(NULL);
-	}
 	if (probe_wanted(exe)) {
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, probe_later);
-	}
-	if (strcmp(exe, "mediaserverd") == 0) {
-		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2LL * NSEC_PER_SEC),
-		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-		    NULL, start_capture_servers);
 	}
 	install_swizzle(NULL, 0);
 }
