@@ -25,10 +25,17 @@ jobs:
             -undefined dynamic_lookup \
             -o libredwood-back.dylib \
             right-back/inject_back.c right-back/inject_back_anim.m
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$SDK" \
+            -dynamiclib -install_name /redwood/lib/libredwood-cam.dylib \
+            -lobjc -framework IOKit -framework CoreFoundation -fblocks -O2 \
+            -undefined dynamic_lookup \
+            -o libredwood-cam.dylib \
+            right-back/inject_back.c right-back/inject_back_anim.m
           codesign --force --sign - --identifier /redwood/lib/libredwood-back.dylib libredwood-back.dylib
-          file libredwood-back.dylib
-          shasum -a 256 libredwood-back.dylib | tee SHA256SUMS
-          ls -l libredwood-back.dylib
+          codesign --force --sign - --identifier /redwood/lib/libredwood-cam.dylib libredwood-cam.dylib
+          file libredwood-back.dylib libredwood-cam.dylib
+          shasum -a 256 libredwood-back.dylib libredwood-cam.dylib | tee SHA256SUMS
+          ls -l libredwood-back.dylib libredwood-cam.dylib
 
       - name: Upload
         uses: actions/upload-artifact@v4
@@ -36,4 +43,5 @@ jobs:
           name: right-back-dylib
           path: |
             libredwood-back.dylib
+            libredwood-cam.dylib
             SHA256SUMS
