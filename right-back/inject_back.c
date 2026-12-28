@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
+extern CFTypeRef MGCopyAnswer(CFStringRef key);
 
 struct rb_rect_s {
 	double x, y, w, h;
@@ -1276,15 +1277,39 @@ resolve_mg_copy(void)
 	}
 }
 
+static int mg_serial_logged;
+
 static CFTypeRef
 hook_mg_copy(CFStringRef key)
 {
 	CFTypeRef ans;
+	CFTypeRef out;
 
 	resolve_mg_copy();
 	ans = (orig_mg_copy != NULL && key != NULL) ? orig_mg_copy(key) : NULL;
-	return copy_mg_fallback(key, ans);
+	out = copy_mg_fallback(key, ans);
+	if (mg_serial_logged == 0 && key_is(key, "SerialNumber")) {
+		char line[160];
+		int n;
+
+		mg_serial_logged = 1;
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN FIX: exe=%s mg_serial hooked=1\n", executable_name());
+		if (n > 0) {
+			say(line);
+		}
+	}
+	return out;
 }
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct {
+	const void *replacement;
+	const void *replacee;
+} mg_interpose = {
+	(const void *)hook_mg_copy,
+	(const void *)MGCopyAnswer,
+};
 
 static CFTypeRef
 copy_mg_answer(CFStringRef key)
@@ -1471,18 +1496,7 @@ mg_image_allowed(const char *image)
 	    strstr(image, "libredwood-cam.dylib") != NULL) {
 		return 0;
 	}
-	if (strstr(image, "SpringBoard") != NULL ||
-	    strstr(image, "Preferences") != NULL ||
-	    strstr(image, "PSGAbout") != NULL ||
-	    strstr(image, "lockdownd") != NULL ||
-	    strstr(image, "MobileGestalt") != NULL ||
-	    strstr(image, "Settings.framework") != NULL ||
-	    strstr(image, "PreferencesFramework") != NULL) {
-		return 1;
-	}
-	if (strncmp(image, "/System/", 8) == 0 ||
-	    strncmp(image, "/usr/lib/", 9) == 0 ||
-	    strncmp(image, "/Library/", 9) == 0) {
+	if (strstr(image, "libMobileGestalt") != NULL) {
 		return 0;
 	}
 	return 1;
@@ -1496,6 +1510,8 @@ strip_fn_ptr(void *p)
 #if __has_feature(ptrauth_calls)
 	v = (uintptr_t)ptrauth_strip(p, ptrauth_key_asia);
 #endif
+	/* Drop PAC/TBI in the top 16 bits, then the low alignment bits. */
+	v &= ~(uintptr_t)0xFFFF000000000000ULL;
 	return v & ~(uintptr_t)0x0000000000000007ULL;
 }
 
@@ -1701,6 +1717,28 @@ gestalt_later(void *ctx)
 	(void)ctx;
 	gestalt_filled = 0;
 	fill_gestalt_cache();
+}
+
+static void
+mg_rescan_later(void *ctx)
+{
+	uint32_t i;
+	uint32_t n;
+	char line[200];
+	int nw;
+
+	(void)ctx;
+	n = _dyld_image_count();
+	for (i = 0; i < n; i++) {
+		rebind_mg_image(_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i),
+		    _dyld_get_image_name(i));
+	}
+	nw = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s mg_rescan slots=%d\n",
+	    executable_name(), mg_rebind_slots);
+	if (nw > 0) {
+		say(line);
+	}
 }
 
 static void
@@ -2089,16 +2127,27 @@ install_app_fixes(void)
 	}
 	if (strcmp(exe, "SpringBoard") == 0) {
 		fill_gestalt_cache();
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, mg_rescan_later);
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 8LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, gestalt_later);
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 20LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, gestalt_later);
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 40LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, gestalt_later);
 		app_fixed = 1;
 		return;
 	}
 	if (strcmp(exe, "Preferences") == 0 || strcmp(exe, "lockdownd") == 0) {
+		if (strcmp(exe, "Preferences") == 0 || strcmp(exe, "lockdownd") == 0) {
+			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2LL * NSEC_PER_SEC),
+			    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+			    NULL, mg_rescan_later);
+		}
 		if (strcmp(exe, "Preferences") == 0) {
 			(void)dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer",
 			    RTLD_NOW);
