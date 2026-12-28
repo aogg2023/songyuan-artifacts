@@ -82,6 +82,9 @@ static int mg_hook_ready;
 static int gestalt_filled;
 static void (*orig_av_startrunning)(id, SEL);
 static id (*orig_cam_prewarm)(id, SEL);
+static void (*orig_bw_prewarm)(id, SEL);
+static id (*orig_ci_ctx_opts)(id, SEL, id);
+static id (*orig_icon_ctx)(id, SEL);
 static const char k_state = 0;
 
 static void
@@ -1813,6 +1816,146 @@ camera_fixes_later(void *ctx)
 	install_camera_fixes();
 }
 
+static id
+software_ci_options(void)
+{
+	id dict;
+	id key;
+	id yes;
+
+	(void)dlopen("/System/Library/Frameworks/CoreImage.framework/CoreImage", RTLD_NOW);
+	(void)dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW);
+	yes = (id)kCFBooleanTrue;
+	key = (id)CFSTR("kCIContextUseSoftwareRenderer");
+	dict = ((id (*)(id, SEL, id, id))objc_msgSend)(objc_getClass("NSDictionary"),
+	    sel_registerName("dictionaryWithObject:forKey:"), yes, key);
+	return dict;
+}
+
+static id
+ci_ctx_opts(id self, SEL cmd, id opts)
+{
+	id sw = software_ci_options();
+	char line[160];
+	int n;
+
+	(void)opts;
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s ci_software=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+	if (orig_ci_ctx_opts != NULL) {
+		return orig_ci_ctx_opts(self, cmd, sw != NULL ? sw : opts);
+	}
+	return NULL;
+}
+
+static void
+bw_prewarm_skip(id self, SEL cmd)
+{
+	char line[160];
+	int n;
+
+	(void)self;
+	(void)cmd;
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s fig_preload skip=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static id
+icon_ctx_software(id self, SEL cmd)
+{
+	Class cls;
+	char line[160];
+	int n;
+
+	(void)self;
+	(void)cmd;
+	cls = objc_getClass("CIContext");
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s icon_ctx software=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+	if (cls != NULL) {
+		return ((id (*)(Class, SEL, id))objc_msgSend)(cls,
+		    sel_registerName("contextWithOptions:"), software_ci_options());
+	}
+	if (orig_icon_ctx != NULL) {
+		return orig_icon_ctx(self, cmd);
+	}
+	return NULL;
+}
+
+static void
+install_gl_fixes(void)
+{
+	const char *exe = executable_name();
+	Class cls;
+	Method method;
+	char line[200];
+	int n;
+	int hooked = 0;
+
+	if (strcmp(exe, "mediaserverd") != 0 && strcmp(exe, "Preferences") != 0 &&
+	    strcmp(exe, "Camera") != 0 && strcmp(exe, "Measure") != 0 &&
+	    strcmp(exe, "Magnifier") != 0) {
+		return;
+	}
+	(void)dlopen("/System/Library/Frameworks/CoreImage.framework/CoreImage", RTLD_NOW);
+	cls = objc_getClass("CIContext");
+	if (cls != NULL) {
+		method = class_getClassMethod(cls, sel_registerName("contextWithOptions:"));
+		if (method != NULL && orig_ci_ctx_opts == NULL) {
+			orig_ci_ctx_opts = (id (*)(id, SEL, id))method_getImplementation(method);
+			method_setImplementation(method, (IMP)ci_ctx_opts);
+			hooked++;
+		}
+	}
+	if (strcmp(exe, "mediaserverd") == 0) {
+		(void)dlopen("/System/Library/PrivateFrameworks/CMCapture.framework/CMCapture",
+		    RTLD_NOW);
+		cls = objc_getClass("BWCoreImageFilterRenderer");
+		if (cls != NULL) {
+			method = class_getClassMethod(cls,
+			    sel_registerName("_prewarmCoreImagePortraitFilterV1"));
+			if (method != NULL && orig_bw_prewarm == NULL) {
+				orig_bw_prewarm = (void (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)bw_prewarm_skip);
+				hooked++;
+			}
+		}
+	}
+	if (strcmp(exe, "Preferences") == 0) {
+		cls = objc_getClass("CIContext");
+		if (cls != NULL) {
+			method = class_getClassMethod(cls,
+			    sel_registerName("_MI_sharedIconCompositorContext"));
+			if (method != NULL && orig_icon_ctx == NULL) {
+				orig_icon_ctx = (id (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)icon_ctx_software);
+				hooked++;
+			}
+		}
+	}
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s gl_hooks=%d\n", exe, hooked);
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
+gl_fixes_later(void *ctx)
+{
+	(void)ctx;
+	install_gl_fixes();
+}
+
 static void
 install_app_fixes(void)
 {
@@ -2107,9 +2250,19 @@ start(void)
 		photos_probe_now();
 	} else {
 		install_camera_fixes();
+		install_gl_fixes();
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, camera_fixes_later);
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, gl_fixes_later);
+	}
+	if (strcmp(exe, "Preferences") == 0) {
+		install_gl_fixes();
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, gl_fixes_later);
 	}
 	probe_a();
 	if (probe_wanted(exe) || strcmp(exe, "MobileSlideShow") == 0) {
