@@ -1160,7 +1160,12 @@ rebind_chained_image(const struct mach_header *mh, intptr_t slide)
 			continue;
 		}
 		seg = (const struct dyld_chained_starts_in_segment *)((const uint8_t *)starts + segoff);
-		segbase = (const uint8_t *)((uintptr_t)slide + seg->segment_offset);
+		if (seg->pointer_format != DYLD_CHAINED_PTR_64 &&
+		    seg->pointer_format != DYLD_CHAINED_PTR_64_OFFSET) {
+			continue;
+		}
+		/* Kernel walk_chain: page = mh + segment_offset. slide+offset misses TEXT vmaddr. */
+		segbase = (const uint8_t *)hdr + seg->segment_offset;
 		for (page = 0; page < seg->page_count; page++) {
 			uint16_t start = seg->page_start[page];
 			uint8_t *loc;
@@ -1176,28 +1181,11 @@ rebind_chained_image(const struct mach_header *mh, intptr_t slide)
 				int key = 0;
 				uint16_t diversity = 0;
 				int addr_div = 0;
-				if (seg->pointer_format == DYLD_CHAINED_PTR_64 ||
-				    seg->pointer_format == DYLD_CHAINED_PTR_64_OFFSET) {
-					uint64_t raw = *(uint64_t *)loc;
-					next = (uint16_t)((raw >> 51) & 0xFFF);
-					is_bind = (int)((raw >> 63) & 1);
-					ordinal = (uint32_t)(raw & 0xFFFFFF);
-				} else {
-					uint64_t raw = *(uint64_t *)loc;
-					next = (uint16_t)((raw >> 51) & 0x7FF);
-					is_bind = (int)((raw >> 62) & 1);
-					auth = (int)((raw >> 63) & 1);
-					ordinal = (uint32_t)(raw & 0xFFFFFF);
-					if (seg->pointer_format == DYLD_CHAINED_PTR_ARM64E_USERLAND24) {
-						ordinal = (uint32_t)(raw & 0xFFFFFF);
-					}
-					if (auth) {
-						key = (int)((raw >> 49) & 3);
-						diversity = (uint16_t)((raw >> 32) & 0xFFFF);
-						addr_div = (int)((raw >> 48) & 1);
-					}
-				}
-				if (is_bind) {
+				uint64_t raw = *(uint64_t *)loc;
+				next = (uint16_t)((raw >> 51) & 0xFFF);
+				is_bind = (int)((raw >> 63) & 1);
+				ordinal = (uint32_t)(raw & 0xFFFFFF);
+				if (is_bind && ordinal < fix->imports_count) {
 					const char *nm = NULL;
 					if (fix->imports_format == DYLD_CHAINED_IMPORT) {
 						const struct dyld_chained_import *imp =
