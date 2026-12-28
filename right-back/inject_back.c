@@ -59,6 +59,8 @@ static id (*orig_music_dbpath)(id, SEL);
 static id (*orig_px_app_library)(id, SEL);
 static id (*orig_search_dir)(id, SEL);
 static id (*orig_recent_url)(id, SEL);
+static unsigned long (*orig_photos_sections)(id, SEL);
+static CFTypeRef (*orig_mg_copy)(CFStringRef);
 static const char k_state = 0;
 
 static void
@@ -788,6 +790,80 @@ recent_url(id self, SEL cmd)
 	    nsstr("/var/mobile/Media/PhotoData/Caches/search/RecentSearches.plist"));
 }
 
+static unsigned long
+photos_sections(id self, SEL cmd)
+{
+	unsigned long n;
+
+	n = orig_photos_sections != NULL ? orig_photos_sections(self, cmd) : 0;
+	if (n == 0) {
+		return 1;
+	}
+	return n;
+}
+
+static int
+cf_empty(CFTypeRef value)
+{
+	if (value == NULL) {
+		return 1;
+	}
+	if (CFGetTypeID(value) != CFStringGetTypeID()) {
+		return 0;
+	}
+	return CFStringGetLength((CFStringRef)value) == 0;
+}
+
+static CFTypeRef
+copy_utf8(const char *text)
+{
+	return CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
+}
+
+static CFTypeRef
+hook_MGCopyAnswer(CFStringRef key)
+{
+	CFTypeRef value;
+	const char *exe;
+
+	if (orig_mg_copy == NULL) {
+		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_NEXT, "MGCopyAnswer");
+	}
+	value = orig_mg_copy != NULL ? orig_mg_copy(key) : NULL;
+	exe = executable_name();
+	if (strcmp(exe, "Preferences") != 0 || key == NULL) {
+		return value;
+	}
+	if (CFStringCompare(key, CFSTR("SerialNumber"), 0) == kCFCompareEqualTo && cf_empty(value)) {
+		if (value != NULL) {
+			CFRelease(value);
+		}
+		return copy_utf8("a928b15f");
+	}
+	if (CFStringCompare(key, CFSTR("ModelNumber"), 0) == kCFCompareEqualTo && cf_empty(value)) {
+		if (value != NULL) {
+			CFRelease(value);
+		}
+		return copy_utf8("M098FE");
+	}
+	if (CFStringCompare(key, CFSTR("RegionInfo"), 0) == kCFCompareEqualTo && cf_empty(value)) {
+		if (value != NULL) {
+			CFRelease(value);
+		}
+		return copy_utf8("zh-CN");
+	}
+	return value;
+}
+
+extern CFTypeRef MGCopyAnswer(CFStringRef key);
+
+__attribute__((used)) static struct {
+	const void *replacement;
+	const void *replacee;
+} mg_interpose_real[] __attribute__((section("__DATA,__interpose"))) = {
+	{ (const void *)hook_MGCopyAnswer, (const void *)MGCopyAnswer },
+};
+
 static void
 install_app_fixes(void)
 {
@@ -857,16 +933,67 @@ install_app_fixes(void)
 				method_setImplementation(method, (IMP)recent_url);
 			}
 		}
-		if (orig_px_app_library == NULL && orig_search_dir == NULL && orig_recent_url == NULL) {
+		cls = objc_getClass("PXPhotosDataSource");
+		if (cls != NULL) {
+			method = class_getInstanceMethod(cls, sel_registerName("numberOfSections"));
+			if (method != NULL && orig_photos_sections == NULL) {
+				orig_photos_sections = (unsigned long (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)photos_sections);
+			}
+		}
+		if (orig_px_app_library == NULL && orig_search_dir == NULL && orig_recent_url == NULL &&
+		    orig_photos_sections == NULL) {
 			return;
 		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d\n",
-		    exe, orig_px_app_library != NULL, orig_search_dir != NULL, orig_recent_url != NULL);
+		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d photos_sections=%d\n",
+		    exe, orig_px_app_library != NULL, orig_search_dir != NULL, orig_recent_url != NULL,
+		    orig_photos_sections != NULL);
 		if (n > 0) {
 			say(line);
 		}
 		app_fixed = orig_recent_url != NULL;
+		return;
+	}
+	if (strcmp(exe, "Preferences") == 0) {
+		CFTypeRef serial;
+		CFTypeRef model;
+		CFTypeRef region;
+		char serial_buf[64];
+		char model_buf[64];
+		char region_buf[64];
+
+		serial_buf[0] = 0;
+		model_buf[0] = 0;
+		region_buf[0] = 0;
+		serial = hook_MGCopyAnswer(CFSTR("SerialNumber"));
+		model = hook_MGCopyAnswer(CFSTR("ModelNumber"));
+		region = hook_MGCopyAnswer(CFSTR("RegionInfo"));
+		if (serial != NULL && CFGetTypeID(serial) == CFStringGetTypeID()) {
+			CFStringGetCString((CFStringRef)serial, serial_buf, sizeof(serial_buf), kCFStringEncodingUTF8);
+		}
+		if (model != NULL && CFGetTypeID(model) == CFStringGetTypeID()) {
+			CFStringGetCString((CFStringRef)model, model_buf, sizeof(model_buf), kCFStringEncodingUTF8);
+		}
+		if (region != NULL && CFGetTypeID(region) == CFStringGetTypeID()) {
+			CFStringGetCString((CFStringRef)region, region_buf, sizeof(region_buf), kCFStringEncodingUTF8);
+		}
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s\n",
+		    serial_buf, model_buf, region_buf);
+		if (n > 0) {
+			say(line);
+		}
+		if (serial != NULL) {
+			CFRelease(serial);
+		}
+		if (model != NULL) {
+			CFRelease(model);
+		}
+		if (region != NULL) {
+			CFRelease(region);
+		}
+		app_fixed = 1;
 		return;
 	}
 	app_fixed = 1;
