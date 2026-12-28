@@ -659,6 +659,50 @@ probe_later(void *ctx)
 }
 
 static void
+photos_probe_now(void)
+{
+	const char *exe = executable_name();
+	struct stat st;
+	char line[240];
+	int n;
+	int libraryavailable;
+	int photosdb;
+	long long lasize;
+	id phcls;
+	id library;
+	id assetcls;
+	id fetch;
+	unsigned long count;
+
+	if (strcmp(exe, "MobileSlideShow") != 0 && strcmp(exe, "Photos") != 0) {
+		return;
+	}
+	libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
+	lasize = libraryavailable ? (long long)st.st_size : -1;
+	photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
+	(void)dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_NOW);
+	phcls = (id)objc_getClass("PHPhotoLibrary");
+	library = phcls != NULL ?
+	    ((id (*)(id, SEL))objc_msgSend)(phcls, sel_registerName("sharedPhotoLibrary")) : NULL;
+	assetcls = (id)objc_getClass("PHAsset");
+	fetch = NULL;
+	count = 0;
+	if (assetcls != NULL) {
+		fetch = ((id (*)(id, SEL, id))objc_msgSend)(assetcls,
+		    sel_registerName("fetchAssetsWithOptions:"), NULL);
+		if (fetch != NULL) {
+			count = msg_ulong(fetch, "count");
+		}
+	}
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d lasize=%lld photosdb=%d phlib=%d fetch=%d count=%lu\n",
+	    exe, libraryavailable, lasize, photosdb, library != NULL, fetch != NULL, count);
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
 ensure_shared_env(void)
 {
 	const char *env = getenv("IPHONE_SHARED_RESOURCES_DIRECTORY");
@@ -898,6 +942,7 @@ start(void)
 
 	ensure_shared_env();
 	install_app_fixes();
+	photos_probe_now();
 	probe_a();
 	if (probe_wanted(exe) || strcmp(exe, "MobileSlideShow") == 0) {
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
