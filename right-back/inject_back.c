@@ -68,10 +68,16 @@ static id (*orig_search_dir)(id, SEL);
 static id (*orig_recent_url)(id, SEL);
 static unsigned long (*orig_photos_sections)(id, SEL);
 static unsigned long (*orig_photokit_sections)(id, SEL);
+static unsigned long (*orig_photos_items)(id, SEL, unsigned long);
+static unsigned long (*orig_photokit_items)(id, SEL, unsigned long);
+static signed char (*orig_photos_empty)(id, SEL);
+static signed char (*orig_photokit_empty)(id, SEL);
+static id (*orig_photos_collection)(id, SEL, unsigned long);
 static int photos_call_prints;
 static CFTypeRef (*orig_mg_copy)(CFStringRef);
 static int mg_rebind_slots;
 static int mg_hook_ready;
+static int gestalt_filled;
 static const char k_state = 0;
 
 static void
@@ -839,6 +845,105 @@ photokit_sections(id self, SEL cmd)
 	return photos_rewrite_sections(self, cmd, orig_photokit_sections, "PXPhotoKitAssetsDataSource");
 }
 
+static unsigned long
+photos_real_sections(id self, unsigned long (*orig)(id, SEL))
+{
+	if (orig == NULL || self == NULL) {
+		return 0;
+	}
+	return orig(self, sel_registerName("numberOfSections"));
+}
+
+static unsigned long
+photos_items_guard(id self, SEL cmd, unsigned long section,
+    unsigned long (*orig_sections)(id, SEL),
+    unsigned long (*orig_items)(id, SEL, unsigned long), const char *which)
+{
+	unsigned long n;
+	unsigned long items;
+	char line[200];
+	int nw;
+
+	n = photos_real_sections(self, orig_sections);
+	if (n == 0) {
+		if (photos_call_prints < 8) {
+			photos_call_prints++;
+			nw = snprintf(line, sizeof(line),
+			    "SONGYUAN FIX: photos_items empty exe=%s which=%s section=%lu\n",
+			    executable_name(), which, section);
+			if (nw > 0) {
+				say(line);
+			}
+		}
+		return 0;
+	}
+	items = orig_items != NULL ? orig_items(self, cmd, section) : 0;
+	return items;
+}
+
+static unsigned long
+photos_items(id self, SEL cmd, unsigned long section)
+{
+	return photos_items_guard(self, cmd, section, orig_photos_sections, orig_photos_items,
+	    "PXPhotosDataSource");
+}
+
+static unsigned long
+photokit_items(id self, SEL cmd, unsigned long section)
+{
+	return photos_items_guard(self, cmd, section, orig_photokit_sections, orig_photokit_items,
+	    "PXPhotoKitAssetsDataSource");
+}
+
+static signed char
+photos_empty_guard(id self, SEL cmd, unsigned long (*orig_sections)(id, SEL),
+    signed char (*orig_empty)(id, SEL), const char *which)
+{
+	unsigned long n;
+	char line[180];
+	int nw;
+
+	n = photos_real_sections(self, orig_sections);
+	if (n == 0) {
+		if (photos_call_prints < 8) {
+			photos_call_prints++;
+			nw = snprintf(line, sizeof(line),
+			    "SONGYUAN FIX: photos_empty exe=%s which=%s real_n=0 out=1\n",
+			    executable_name(), which);
+			if (nw > 0) {
+				say(line);
+			}
+		}
+		return 1;
+	}
+	return orig_empty != NULL ? orig_empty(self, cmd) : 0;
+}
+
+static signed char
+photos_empty(id self, SEL cmd)
+{
+	return photos_empty_guard(self, cmd, orig_photos_sections, orig_photos_empty, "PXPhotosDataSource");
+}
+
+static signed char
+photokit_empty(id self, SEL cmd)
+{
+	return photos_empty_guard(self, cmd, orig_photokit_sections, orig_photokit_empty,
+	    "PXPhotoKitAssetsDataSource");
+}
+
+static id
+photos_collection(id self, SEL cmd, unsigned long section)
+{
+	unsigned long n;
+
+	n = photos_real_sections(self, orig_photos_sections);
+	if (n == 0) {
+		return NULL;
+	}
+	return orig_photos_collection != NULL ? orig_photos_collection(self, cmd, section) : NULL;
+}
+
 static int
 hook_ulong_method(const char *clsname, const char *selname,
     unsigned long (*repl)(id, SEL), unsigned long (**orig)(id, SEL))
@@ -855,6 +960,67 @@ hook_ulong_method(const char *clsname, const char *selname,
 		return *orig != NULL;
 	}
 	*orig = (unsigned long (*)(id, SEL))method_getImplementation(method);
+	method_setImplementation(method, (IMP)repl);
+	return *orig != NULL;
+}
+
+static int
+hook_items_method(const char *clsname, const char *selname,
+    unsigned long (*repl)(id, SEL, unsigned long),
+    unsigned long (**orig)(id, SEL, unsigned long))
+{
+	Class cls;
+	Method method;
+
+	cls = objc_getClass(clsname);
+	if (cls == NULL) {
+		return 0;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selname));
+	if (method == NULL || *orig != NULL) {
+		return *orig != NULL;
+	}
+	*orig = (unsigned long (*)(id, SEL, unsigned long))method_getImplementation(method);
+	method_setImplementation(method, (IMP)repl);
+	return *orig != NULL;
+}
+
+static int
+hook_bool_method(const char *clsname, const char *selname,
+    signed char (*repl)(id, SEL), signed char (**orig)(id, SEL))
+{
+	Class cls;
+	Method method;
+
+	cls = objc_getClass(clsname);
+	if (cls == NULL) {
+		return 0;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selname));
+	if (method == NULL || *orig != NULL) {
+		return *orig != NULL;
+	}
+	*orig = (signed char (*)(id, SEL))method_getImplementation(method);
+	method_setImplementation(method, (IMP)repl);
+	return *orig != NULL;
+}
+
+static int
+hook_id_section_method(const char *clsname, const char *selname,
+    id (*repl)(id, SEL, unsigned long), id (**orig)(id, SEL, unsigned long))
+{
+	Class cls;
+	Method method;
+
+	cls = objc_getClass(clsname);
+	if (cls == NULL) {
+		return 0;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selname));
+	if (method == NULL || *orig != NULL) {
+		return *orig != NULL;
+	}
+	*orig = (id (*)(id, SEL, unsigned long))method_getImplementation(method);
 	method_setImplementation(method, (IMP)repl);
 	return *orig != NULL;
 }
@@ -1001,6 +1167,20 @@ copy_mg_fallback(CFStringRef key, CFTypeRef ans)
 				CFRelease(filled);
 			}
 			filled = copy_cstr_cf("M098FE");
+		}
+	} else if (key_is(key, "RegionInfo")) {
+		filled = copy_iodt_prop(CFSTR("region-info"));
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_platform_prop(CFSTR("region-info"));
+		}
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_cstr_cf("zh-CN");
 		}
 	}
 	if (filled == NULL) {
@@ -1214,6 +1394,178 @@ rebind_chained_image(const struct mach_header *mh, intptr_t slide)
 	}
 }
 
+static int
+mg_image_allowed(const char *image)
+{
+	if (image == NULL) {
+		return 1;
+	}
+	if (strstr(image, "libredwood-back.dylib") != NULL ||
+	    strstr(image, "libredwood-cam.dylib") != NULL) {
+		return 0;
+	}
+	if (strstr(image, "SpringBoard") != NULL ||
+	    strstr(image, "Preferences") != NULL ||
+	    strstr(image, "PSGAbout") != NULL ||
+	    strstr(image, "lockdownd") != NULL ||
+	    strstr(image, "MobileGestalt") != NULL ||
+	    strstr(image, "Settings.framework") != NULL ||
+	    strstr(image, "PreferencesFramework") != NULL) {
+		return 1;
+	}
+	if (strncmp(image, "/System/", 8) == 0 ||
+	    strncmp(image, "/usr/lib/", 9) == 0 ||
+	    strncmp(image, "/Library/", 9) == 0) {
+		return 0;
+	}
+	return 1;
+}
+
+static void
+rebind_mg_image(const struct mach_header *mh, intptr_t slide, const char *image)
+{
+	if (!mg_image_allowed(image)) {
+		return;
+	}
+	rebind_chained_image(mh, slide);
+}
+
+static void
+mg_image_added(const struct mach_header *mh, intptr_t slide)
+{
+	uint32_t i;
+	uint32_t n;
+
+	n = _dyld_image_count();
+	for (i = 0; i < n; i++) {
+		if (_dyld_get_image_header(i) == mh) {
+			rebind_mg_image(mh, slide, _dyld_get_image_name(i));
+			return;
+		}
+	}
+	rebind_chained_image(mh, slide);
+}
+
+static int
+cache_extra_missing(CFMutableDictionaryRef extra, CFStringRef key)
+{
+	CFTypeRef val;
+
+	val = CFDictionaryGetValue(extra, key);
+	return cfstring_empty(val);
+}
+
+static void
+fill_gestalt_cache(void)
+{
+	const char *path =
+	    "/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist";
+	FILE *fp;
+	long size;
+	uint8_t *buf;
+	CFDataRef data;
+	CFPropertyListRef plist;
+	CFMutableDictionaryRef root;
+	CFMutableDictionaryRef extra;
+	CFDataRef out;
+	char line[200];
+	int nw;
+	int changed;
+
+	if (gestalt_filled) {
+		return;
+	}
+	gestalt_filled = 1;
+	fp = fopen(path, "rb");
+	if (fp == NULL) {
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 missing\n");
+		return;
+	}
+	if (fseek(fp, 0, SEEK_END) != 0) {
+		fclose(fp);
+		return;
+	}
+	size = ftell(fp);
+	if (size < 32 || size > 1 << 20) {
+		fclose(fp);
+		return;
+	}
+	rewind(fp);
+	buf = (uint8_t *)malloc((size_t)size);
+	if (buf == NULL || fread(buf, 1, (size_t)size, fp) != (size_t)size) {
+		free(buf);
+		fclose(fp);
+		return;
+	}
+	fclose(fp);
+	data = CFDataCreate(kCFAllocatorDefault, buf, size);
+	free(buf);
+	if (data == NULL) {
+		return;
+	}
+	plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data,
+	    kCFPropertyListMutableContainersAndLeaves, NULL, NULL);
+	CFRelease(data);
+	if (plist == NULL || CFGetTypeID(plist) != CFDictionaryGetTypeID()) {
+		if (plist != NULL) {
+			CFRelease(plist);
+		}
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 parse\n");
+		return;
+	}
+	root = (CFMutableDictionaryRef)plist;
+	extra = (CFMutableDictionaryRef)CFDictionaryGetValue(root, CFSTR("CacheExtra"));
+	if (extra == NULL || CFGetTypeID(extra) != CFDictionaryGetTypeID()) {
+		CFRelease(plist);
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 extra\n");
+		return;
+	}
+	changed = 0;
+	if (cache_extra_missing(extra, CFSTR("VasUgeSzVyHdB27g2XpN0g"))) {
+		CFDictionarySetValue(extra, CFSTR("VasUgeSzVyHdB27g2XpN0g"), CFSTR("a928b15f"));
+		changed = 1;
+	}
+	if (cache_extra_missing(extra, CFSTR("D0cJ8r7U5zve6uA6QbOiLA"))) {
+		CFDictionarySetValue(extra, CFSTR("D0cJ8r7U5zve6uA6QbOiLA"), CFSTR("M098FE"));
+		changed = 1;
+	}
+	if (cache_extra_missing(extra, CFSTR("zHeENZu+wbg7PUprwNwBWg"))) {
+		CFDictionarySetValue(extra, CFSTR("zHeENZu+wbg7PUprwNwBWg"), CFSTR("zh-CN"));
+		changed = 1;
+	}
+	if (!changed) {
+		CFRelease(plist);
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=1 already\n");
+		return;
+	}
+	out = CFPropertyListCreateData(kCFAllocatorDefault, root, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+	CFRelease(plist);
+	if (out == NULL) {
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 encode\n");
+		return;
+	}
+	fp = fopen(path, "wb");
+	if (fp == NULL) {
+		CFRelease(out);
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 write\n");
+		return;
+	}
+	if (fwrite(CFDataGetBytePtr(out), 1, (size_t)CFDataGetLength(out), fp) !=
+	    (size_t)CFDataGetLength(out)) {
+		fclose(fp);
+		CFRelease(out);
+		say("SONGYUAN FIX: exe=SpringBoard gestalt_fill=0 short\n");
+		return;
+	}
+	fclose(fp);
+	nw = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=SpringBoard gestalt_fill=1 bytes=%ld\n", (long)CFDataGetLength(out));
+	CFRelease(out);
+	if (nw > 0) {
+		say(line);
+	}
+}
+
 static void
 install_mg_fallback(void)
 {
@@ -1229,20 +1581,10 @@ install_mg_fallback(void)
 	resolve_mg_copy();
 	n = _dyld_image_count();
 	for (i = 0; i < n; i++) {
-		const char *image = _dyld_get_image_name(i);
-		if (image != NULL && strstr(image, "libredwood-back.dylib") != NULL) {
-			continue;
-		}
-		if (image != NULL && strstr(image, "SpringBoard") == NULL &&
-		    strstr(image, "Preferences") == NULL &&
-		    strstr(image, "PSGAbout") == NULL &&
-		    (strncmp(image, "/System/", 8) == 0 ||
-		    strncmp(image, "/usr/lib/", 9) == 0 ||
-		    strncmp(image, "/Library/", 9) == 0)) {
-			continue;
-		}
-		rebind_chained_image(_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i));
+		rebind_mg_image(_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i),
+		    _dyld_get_image_name(i));
 	}
+	_dyld_register_func_for_add_image(mg_image_added);
 	mg_hook_ready = 1;
 	nw = snprintf(line, sizeof(line),
 	    "SONGYUAN FIX: exe=%s mg_hook=%d slots=%d\n",
@@ -1334,23 +1676,40 @@ install_app_fixes(void)
 		    photos_sections, &orig_photos_sections);
 		(void)hook_ulong_method("PXPhotoKitAssetsDataSource", "numberOfSections",
 		    photokit_sections, &orig_photokit_sections);
+		(void)hook_items_method("PXPhotosDataSource", "numberOfItemsInSection:",
+		    photos_items, &orig_photos_items);
+		(void)hook_items_method("PXPhotoKitAssetsDataSource", "numberOfItemsInSection:",
+		    photokit_items, &orig_photokit_items);
+		(void)hook_bool_method("PXPhotosDataSource", "isEmpty",
+		    photos_empty, &orig_photos_empty);
+		(void)hook_bool_method("PXPhotoKitAssetsDataSource", "isEmpty",
+		    photokit_empty, &orig_photokit_empty);
+		(void)hook_id_section_method("PXPhotosDataSource", "assetCollectionForSection:",
+		    photos_collection, &orig_photos_collection);
 		if (orig_px_app_library == NULL && orig_search_dir == NULL && orig_recent_url == NULL &&
 		    orig_photos_sections == NULL && orig_photokit_sections == NULL) {
 			return;
 		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d photos_sections=%d photokit_sections=%d\n",
+		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d photos_sections=%d photokit_sections=%d photos_empty=%d photos_items=%d\n",
 		    exe, orig_px_app_library != NULL, orig_search_dir != NULL, orig_recent_url != NULL,
-		    orig_photos_sections != NULL, orig_photokit_sections != NULL);
+		    orig_photos_sections != NULL, orig_photokit_sections != NULL,
+		    orig_photos_empty != NULL, orig_photos_items != NULL);
 		if (n > 0) {
 			say(line);
 		}
 		app_fixed = orig_px_app_library != NULL && orig_search_dir != NULL &&
 		    orig_recent_url != NULL && orig_photos_sections != NULL &&
-		    orig_photokit_sections != NULL;
+		    orig_photokit_sections != NULL && orig_photos_empty != NULL &&
+		    orig_photos_items != NULL;
 		return;
 	}
-	if (strcmp(exe, "Preferences") == 0) {
+	if (strcmp(exe, "SpringBoard") == 0) {
+		fill_gestalt_cache();
+		app_fixed = 1;
+		return;
+	}
+	if (strcmp(exe, "Preferences") == 0 || strcmp(exe, "lockdownd") == 0) {
 		CFTypeRef serial;
 		CFTypeRef model;
 		CFTypeRef region;
@@ -1403,7 +1762,8 @@ install_app_fixes(void)
 			}
 		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s ioreg=%s model_ioreg=%s\n",
+		    "SONGYUAN FIX: exe=%s serial=%s model=%s region=%s ioreg=%s model_ioreg=%s\n",
+		    exe,
 		    serial_buf, model_buf, region_buf, ioreg_buf, model_ioreg_buf);
 		if (n > 0) {
 			say(line);
