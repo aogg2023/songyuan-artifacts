@@ -54,6 +54,7 @@ struct right_back {
 static Class proxy_class;
 static void (*orig_will_appear)(id, SEL, signed char);
 static void (*orig_set_delegate)(id, SEL, id);
+static void install_app_fixes(void);
 static int swizzled;
 static int app_fixed;
 static unsigned long (*orig_music_auth)(id, SEL);
