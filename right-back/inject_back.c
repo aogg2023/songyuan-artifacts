@@ -60,6 +60,8 @@ static id (*orig_px_app_library)(id, SEL);
 static id (*orig_search_dir)(id, SEL);
 static id (*orig_recent_url)(id, SEL);
 static unsigned long (*orig_photos_sections)(id, SEL);
+static unsigned long (*orig_photokit_sections)(id, SEL);
+static int photos_call_prints;
 static CFTypeRef (*orig_mg_copy)(CFStringRef);
 static const char k_state = 0;
 
@@ -791,15 +793,59 @@ recent_url(id self, SEL cmd)
 }
 
 static unsigned long
-photos_sections(id self, SEL cmd)
+photos_rewrite_sections(id self, SEL cmd, unsigned long (*orig)(id, SEL), const char *which)
 {
 	unsigned long n;
+	unsigned long out;
+	const char *cls;
+	char line[220];
+	int nw;
 
-	n = orig_photos_sections != NULL ? orig_photos_sections(self, cmd) : 0;
-	if (n == 0) {
-		return 1;
+	n = orig != NULL ? orig(self, cmd) : 0;
+	out = n == 1 ? n : 1;
+	if (photos_call_prints < 8) {
+		photos_call_prints++;
+		cls = self != NULL ? class_getName(object_getClass(self)) : "nil";
+		nw = snprintf(line, sizeof(line),
+		    "SONGYUAN FIX: photos_sections called exe=%s which=%s class=%s n=%lu out=%lu\n",
+		    executable_name(), which, cls != NULL ? cls : "?", n, out);
+		if (nw > 0) {
+			say(line);
+		}
 	}
-	return n;
+	return out;
+}
+
+static unsigned long
+photos_sections(id self, SEL cmd)
+{
+	return photos_rewrite_sections(self, cmd, orig_photos_sections, "PXPhotosDataSource");
+}
+
+static unsigned long
+photokit_sections(id self, SEL cmd)
+{
+	return photos_rewrite_sections(self, cmd, orig_photokit_sections, "PXPhotoKitAssetsDataSource");
+}
+
+static int
+hook_ulong_method(const char *clsname, const char *selname,
+    unsigned long (*repl)(id, SEL), unsigned long (**orig)(id, SEL))
+{
+	Class cls;
+	Method method;
+
+	cls = objc_getClass(clsname);
+	if (cls == NULL) {
+		return 0;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selname));
+	if (method == NULL || *orig != NULL) {
+		return *orig != NULL;
+	}
+	*orig = (unsigned long (*)(id, SEL))method_getImplementation(method);
+	method_setImplementation(method, (IMP)repl);
+	return *orig != NULL;
 }
 
 static CFTypeRef
@@ -826,7 +872,7 @@ install_app_fixes(void)
 	const char *exe = executable_name();
 	Class cls;
 	Method method;
-	char line[200];
+	char line[240];
 	int n;
 
 	if (app_fixed) {
@@ -858,7 +904,8 @@ install_app_fixes(void)
 		app_fixed = orig_music_auth != NULL && orig_music_dbpath != NULL;
 		return;
 	}
-	if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
+	if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0 ||
+	    strcmp(exe, "PhotosFileProvider") == 0) {
 		(void)dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_NOW);
 		(void)dlopen("/System/Library/PrivateFrameworks/PhotosUICore.framework/PhotosUICore",
 		    RTLD_NOW);
@@ -889,43 +936,51 @@ install_app_fixes(void)
 				method_setImplementation(method, (IMP)recent_url);
 			}
 		}
-		cls = objc_getClass("PXPhotosDataSource");
-		if (cls != NULL) {
-			method = class_getInstanceMethod(cls, sel_registerName("numberOfSections"));
-			if (method != NULL && orig_photos_sections == NULL) {
-				orig_photos_sections = (unsigned long (*)(id, SEL))method_getImplementation(method);
-				method_setImplementation(method, (IMP)photos_sections);
-			}
-		}
+		(void)hook_ulong_method("PXPhotosDataSource", "numberOfSections",
+		    photos_sections, &orig_photos_sections);
+		(void)hook_ulong_method("PXPhotoKitAssetsDataSource", "numberOfSections",
+		    photokit_sections, &orig_photokit_sections);
 		if (orig_px_app_library == NULL && orig_search_dir == NULL && orig_recent_url == NULL &&
-		    orig_photos_sections == NULL) {
+		    orig_photos_sections == NULL && orig_photokit_sections == NULL) {
 			return;
 		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d photos_sections=%d\n",
+		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d photos_sections=%d photokit_sections=%d\n",
 		    exe, orig_px_app_library != NULL, orig_search_dir != NULL, orig_recent_url != NULL,
-		    orig_photos_sections != NULL);
+		    orig_photos_sections != NULL, orig_photokit_sections != NULL);
 		if (n > 0) {
 			say(line);
 		}
 		app_fixed = orig_px_app_library != NULL && orig_search_dir != NULL &&
-		    orig_recent_url != NULL && orig_photos_sections != NULL;
+		    orig_recent_url != NULL && orig_photos_sections != NULL &&
+		    orig_photokit_sections != NULL;
 		return;
 	}
 	if (strcmp(exe, "Preferences") == 0) {
 		CFTypeRef serial;
 		CFTypeRef model;
 		CFTypeRef region;
+		CFTypeRef ioreg_serial;
+		io_service_t platform;
 		char serial_buf[64];
 		char model_buf[64];
 		char region_buf[64];
+		char ioreg_buf[64];
 
 		serial_buf[0] = 0;
 		model_buf[0] = 0;
 		region_buf[0] = 0;
+		ioreg_buf[0] = 0;
 		serial = copy_mg_answer(CFSTR("SerialNumber"));
 		model = copy_mg_answer(CFSTR("ModelNumber"));
 		region = copy_mg_answer(CFSTR("RegionInfo"));
+		platform = IOServiceGetMatchingService(0, IOServiceMatching("IOPlatformExpertDevice"));
+		ioreg_serial = NULL;
+		if (platform != 0) {
+			ioreg_serial = IORegistryEntryCreateCFProperty(platform,
+			    CFSTR("IOPlatformSerialNumber"), kCFAllocatorDefault, 0);
+			IOObjectRelease(platform);
+		}
 		if (serial != NULL && CFGetTypeID(serial) == CFStringGetTypeID()) {
 			CFStringGetCString((CFStringRef)serial, serial_buf, sizeof(serial_buf), kCFStringEncodingUTF8);
 		}
@@ -935,9 +990,12 @@ install_app_fixes(void)
 		if (region != NULL && CFGetTypeID(region) == CFStringGetTypeID()) {
 			CFStringGetCString((CFStringRef)region, region_buf, sizeof(region_buf), kCFStringEncodingUTF8);
 		}
+		if (ioreg_serial != NULL && CFGetTypeID(ioreg_serial) == CFStringGetTypeID()) {
+			CFStringGetCString((CFStringRef)ioreg_serial, ioreg_buf, sizeof(ioreg_buf), kCFStringEncodingUTF8);
+		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s\n",
-		    serial_buf, model_buf, region_buf);
+		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s ioreg=%s\n",
+		    serial_buf, model_buf, region_buf, ioreg_buf);
 		if (n > 0) {
 			say(line);
 		}
@@ -949,6 +1007,9 @@ install_app_fixes(void)
 		}
 		if (region != NULL) {
 			CFRelease(region);
+		}
+		if (ioreg_serial != NULL) {
+			CFRelease(ioreg_serial);
 		}
 		app_fixed = 1;
 		return;
