@@ -802,73 +802,23 @@ photos_sections(id self, SEL cmd)
 	return n;
 }
 
-static int
-cf_empty(CFTypeRef value)
-{
-	if (value == NULL) {
-		return 1;
-	}
-	if (CFGetTypeID(value) != CFStringGetTypeID()) {
-		return 0;
-	}
-	return CFStringGetLength((CFStringRef)value) == 0;
-}
-
 static CFTypeRef
-copy_utf8(const char *text)
+copy_mg_answer(CFStringRef key)
 {
-	return CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
-}
-
-static CFTypeRef
-hook_MGCopyAnswer(CFStringRef key)
-{
-	CFTypeRef value;
-	const char *exe;
-
 	if (orig_mg_copy == NULL) {
-		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_NEXT, "MGCopyAnswer");
-	}
-	if (orig_mg_copy == NULL) {
-		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
-	}
-	if (orig_mg_copy == hook_MGCopyAnswer) {
-		orig_mg_copy = NULL;
-	}
-	value = orig_mg_copy != NULL ? orig_mg_copy(key) : NULL;
-	exe = executable_name();
-	if (strcmp(exe, "Preferences") != 0 || key == NULL) {
-		return value;
-	}
-	if (CFStringCompare(key, CFSTR("SerialNumber"), 0) == kCFCompareEqualTo && cf_empty(value)) {
-		if (value != NULL) {
-			CFRelease(value);
+		void *handle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
+		if (handle != NULL) {
+			orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(handle, "MGCopyAnswer");
 		}
-		return copy_utf8("a928b15f");
-	}
-	if (CFStringCompare(key, CFSTR("ModelNumber"), 0) == kCFCompareEqualTo && cf_empty(value)) {
-		if (value != NULL) {
-			CFRelease(value);
+		if (orig_mg_copy == NULL) {
+			orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
 		}
-		return copy_utf8("M098FE");
 	}
-	if (CFStringCompare(key, CFSTR("RegionInfo"), 0) == kCFCompareEqualTo && cf_empty(value)) {
-		if (value != NULL) {
-			CFRelease(value);
-		}
-		return copy_utf8("zh-CN");
+	if (orig_mg_copy == NULL || key == NULL) {
+		return NULL;
 	}
-	return value;
+	return orig_mg_copy(key);
 }
-
-extern CFTypeRef MGCopyAnswer(CFStringRef key) __attribute__((weak_import));
-
-__attribute__((used)) static struct {
-	const void *replacement;
-	const void *replacee;
-} mg_interpose_real[] __attribute__((section("__DATA,__interpose"))) = {
-	{ (const void *)hook_MGCopyAnswer, (const void *)MGCopyAnswer },
-};
 
 static void
 install_app_fixes(void)
@@ -973,9 +923,9 @@ install_app_fixes(void)
 		serial_buf[0] = 0;
 		model_buf[0] = 0;
 		region_buf[0] = 0;
-		serial = hook_MGCopyAnswer(CFSTR("SerialNumber"));
-		model = hook_MGCopyAnswer(CFSTR("ModelNumber"));
-		region = hook_MGCopyAnswer(CFSTR("RegionInfo"));
+		serial = copy_mg_answer(CFSTR("SerialNumber"));
+		model = copy_mg_answer(CFSTR("ModelNumber"));
+		region = copy_mg_answer(CFSTR("RegionInfo"));
 		if (serial != NULL && CFGetTypeID(serial) == CFStringGetTypeID()) {
 			CFStringGetCString((CFStringRef)serial, serial_buf, sizeof(serial_buf), kCFStringEncodingUTF8);
 		}
