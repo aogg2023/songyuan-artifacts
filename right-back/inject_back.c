@@ -1510,8 +1510,8 @@ start(void)
 	const char *exe = executable_name();
 
 	ensure_shared_env();
-	install_mg_fallback();
 	if (!camera_exe(exe)) {
+		install_mg_fallback();
 		install_app_fixes();
 		photos_probe_now();
 	}
