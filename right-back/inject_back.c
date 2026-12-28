@@ -85,6 +85,7 @@ static id (*orig_cam_prewarm)(id, SEL);
 static void (*orig_bw_prewarm)(id, SEL);
 static id (*orig_ci_ctx_opts)(id, SEL, id);
 static id (*orig_icon_ctx)(id, SEL);
+static void (*orig_av_defaults)(id, SEL, id);
 static const char k_state = 0;
 
 static void
@@ -1770,6 +1771,22 @@ cam_prewarm(id self, SEL cmd)
 }
 
 static void
+av_defaults_skip(id self, SEL cmd, id src)
+{
+	char line[160];
+	int n;
+
+	(void)self;
+	(void)cmd;
+	(void)src;
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s fig_sources skip=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
 install_camera_fixes(void)
 {
 	const char *exe = executable_name();
@@ -1799,6 +1816,16 @@ install_camera_fixes(void)
 		if (method != NULL && orig_cam_prewarm == NULL) {
 			orig_cam_prewarm = (id (*)(id, SEL))method_getImplementation(method);
 			method_setImplementation(method, (IMP)cam_prewarm);
+			hooked++;
+		}
+	}
+	cls = objc_getClass("AVCaptureProprietaryDefaultsSingleton");
+	if (cls != NULL) {
+		method = class_getInstanceMethod(cls,
+		    sel_registerName("_updateProprietaryDefaultsSource:"));
+		if (method != NULL && orig_av_defaults == NULL) {
+			orig_av_defaults = (void (*)(id, SEL, id))method_getImplementation(method);
+			method_setImplementation(method, (IMP)av_defaults_skip);
 			hooked++;
 		}
 	}
