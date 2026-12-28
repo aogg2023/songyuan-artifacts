@@ -12,6 +12,9 @@
 #include <mach-o/fixup-chains.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
+#ifndef LC_DYLD_EXPORTS_TRIE
+#define LC_DYLD_EXPORTS_TRIE 0x80000033
+#endif
 #include <objc/message.h>
 #include <objc/runtime.h>
 #if __has_include(<ptrauth.h>)
@@ -78,6 +81,8 @@ static id (*orig_photos_collection)(id, SEL, unsigned long);
 static id (*orig_photokit_collection)(id, SEL, unsigned long);
 static int photos_call_prints;
 static CFTypeRef (*orig_mg_copy)(CFStringRef);
+static CFTypeRef hook_mg_copy(CFStringRef key);
+static uintptr_t strip_fn_ptr(void *p);
 static int mg_rebind_slots;
 static int mg_hook_ready;
 static int gestalt_filled;
@@ -85,6 +90,7 @@ static void (*orig_av_startrunning)(id, SEL);
 static id (*orig_cam_prewarm)(id, SEL);
 static void (*orig_bw_prewarm)(id, SEL);
 static id (*orig_ci_ctx_opts)(id, SEL, id);
+static id (*orig_ci_eagl)(id, SEL, id, id);
 static id (*orig_icon_ctx)(id, SEL);
 static void (*orig_av_defaults)(id, SEL, id);
 static const char k_state = 0;
@@ -1260,24 +1266,259 @@ copy_mg_fallback(CFStringRef key, CFTypeRef ans)
 	return filled;
 }
 
+static int mg_serial_logged;
+static int mg_orig_logged;
+
+static int
+mg_ptr_is_hook(void *p)
+{
+	return p != NULL &&
+	    strip_fn_ptr(p) == strip_fn_ptr((void *)hook_mg_copy);
+}
+
+static int
+mg_uleb(const uint8_t **pp, const uint8_t *end, uint64_t *out)
+{
+	uint64_t v = 0;
+	int shift = 0;
+	const uint8_t *p = *pp;
+
+	while (p < end) {
+		uint8_t b = *p++;
+		v |= (uint64_t)(b & 0x7f) << shift;
+		if ((b & 0x80) == 0) {
+			*out = v;
+			*pp = p;
+			return 1;
+		}
+		shift += 7;
+		if (shift > 63) {
+			return 0;
+		}
+	}
+	return 0;
+}
+
+static const uint8_t *
+mg_linkedit_ptr(const struct mach_header_64 *hdr, intptr_t slide, uint32_t fileoff)
+{
+	const uint8_t *cmdp = (const uint8_t *)(hdr + 1);
+	uint32_t i;
+
+	for (i = 0; i < hdr->ncmds; i++) {
+		const struct load_command *lc = (const struct load_command *)cmdp;
+		if (lc->cmd == LC_SEGMENT_64) {
+			const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+			if (strcmp(seg->segname, "__LINKEDIT") == 0) {
+				return (const uint8_t *)((uintptr_t)slide + seg->vmaddr +
+				    (fileoff - (uint32_t)seg->fileoff));
+			}
+		}
+		cmdp += lc->cmdsize;
+	}
+	return NULL;
+}
+
+static void *
+mg_symtab_find(const struct mach_header_64 *hdr, intptr_t slide, const char *want)
+{
+	const uint8_t *cmdp = (const uint8_t *)(hdr + 1);
+	const struct symtab_command *st = NULL;
+	const struct nlist_64 *syms;
+	const char *strs;
+	uint32_t i;
+
+	for (i = 0; i < hdr->ncmds; i++) {
+		const struct load_command *lc = (const struct load_command *)cmdp;
+		if (lc->cmd == LC_SYMTAB) {
+			st = (const struct symtab_command *)lc;
+			break;
+		}
+		cmdp += lc->cmdsize;
+	}
+	if (st == NULL || st->nsyms == 0) {
+		return NULL;
+	}
+	syms = (const struct nlist_64 *)mg_linkedit_ptr(hdr, slide, st->symoff);
+	strs = (const char *)mg_linkedit_ptr(hdr, slide, st->stroff);
+	if (syms == NULL || strs == NULL) {
+		return NULL;
+	}
+	for (i = 0; i < st->nsyms; i++) {
+		const char *nm;
+		uint8_t type = syms[i].n_type;
+		if ((type & N_STAB) != 0 || (type & N_TYPE) != N_SECT) {
+			continue;
+		}
+		if (syms[i].n_un.n_strx == 0) {
+			continue;
+		}
+		nm = strs + syms[i].n_un.n_strx;
+		if (nm[0] == '_') {
+			nm++;
+		}
+		if (strcmp(nm, want) == 0) {
+			return (void *)((uintptr_t)slide + (uintptr_t)syms[i].n_value);
+		}
+	}
+	return NULL;
+}
+
+static void *
+mg_trie_find(const uint8_t *trie, uint32_t size, const char *want, intptr_t slide)
+{
+	const uint8_t *end = trie + size;
+	const uint8_t *p = trie;
+	const char *s = want;
+
+	if (trie == NULL || size == 0) {
+		return NULL;
+	}
+	while (p != NULL && p < end) {
+		uint64_t term = 0;
+		const uint8_t *node = p;
+		uint8_t nchild;
+		uint8_t i;
+		int matched = 0;
+
+		if (!mg_uleb(&p, end, &term)) {
+			return NULL;
+		}
+		if (term != 0 && s[0] == 0) {
+			uint64_t flags = 0;
+			uint64_t addr = 0;
+			const uint8_t *tp = node + (p - node);
+			if (!mg_uleb(&tp, end, &flags)) {
+				return NULL;
+			}
+			if ((flags & 0x08) == 0 && (flags & 0x10) == 0) {
+				if (!mg_uleb(&tp, end, &addr)) {
+					return NULL;
+				}
+				return (void *)((uintptr_t)slide + (uintptr_t)addr);
+			}
+			return NULL;
+		}
+		p = node + (p - node) + term;
+		if (p >= end) {
+			return NULL;
+		}
+		nchild = *p++;
+		for (i = 0; i < nchild; i++) {
+			const char *edge = (const char *)p;
+			size_t elen = 0;
+			uint64_t next = 0;
+			while (p < end && *p != 0) {
+				p++;
+				elen++;
+			}
+			if (p >= end) {
+				return NULL;
+			}
+			p++;
+			if (!mg_uleb(&p, end, &next)) {
+				return NULL;
+			}
+			if (!matched && strncmp(s, edge, elen) == 0) {
+				s += elen;
+				p = trie + next;
+				matched = 1;
+				break;
+			}
+		}
+		if (!matched) {
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+static void *
+mg_image_export(const struct mach_header *mh, intptr_t slide, const char *want)
+{
+	const struct mach_header_64 *hdr = (const struct mach_header_64 *)mh;
+	const uint8_t *cmdp;
+	uint32_t i;
+	void *found;
+
+	if (hdr == NULL || hdr->magic != MH_MAGIC_64) {
+		return NULL;
+	}
+	found = mg_symtab_find(hdr, slide, want);
+	if (found != NULL) {
+		return found;
+	}
+	cmdp = (const uint8_t *)(hdr + 1);
+	for (i = 0; i < hdr->ncmds; i++) {
+		const struct load_command *lc = (const struct load_command *)cmdp;
+		uint32_t off = 0;
+		uint32_t sz = 0;
+		if (lc->cmd == LC_DYLD_EXPORTS_TRIE) {
+			const struct linkedit_data_command *dc = (const struct linkedit_data_command *)lc;
+			off = dc->dataoff;
+			sz = dc->datasize;
+		} else if (lc->cmd == LC_DYLD_INFO_ONLY || lc->cmd == LC_DYLD_INFO) {
+			const struct dyld_info_command *di = (const struct dyld_info_command *)lc;
+			off = di->export_off;
+			sz = di->export_size;
+		}
+		if (off != 0 && sz != 0) {
+			found = mg_trie_find(mg_linkedit_ptr(hdr, slide, off), sz, want, slide);
+			if (found != NULL) {
+				return found;
+			}
+		}
+		cmdp += lc->cmdsize;
+	}
+	return NULL;
+}
+
+static void *
+find_real_mg_copy(void)
+{
+	uint32_t i;
+	uint32_t n;
+
+	(void)dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
+	n = _dyld_image_count();
+	for (i = 0; i < n; i++) {
+		const char *name = _dyld_get_image_name(i);
+		void *p;
+		if (name == NULL || strstr(name, "libMobileGestalt") == NULL) {
+			continue;
+		}
+		p = mg_image_export(_dyld_get_image_header(i),
+		    _dyld_get_image_vmaddr_slide(i), "MGCopyAnswer");
+		if (p != NULL && !mg_ptr_is_hook(p)) {
+			return p;
+		}
+	}
+	return NULL;
+}
+
 static void
 resolve_mg_copy(void)
 {
-	void *handle;
+	void *real;
 
-	if (orig_mg_copy != NULL) {
+	if (orig_mg_copy != NULL && !mg_ptr_is_hook((void *)orig_mg_copy)) {
 		return;
 	}
-	handle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
-	if (handle != NULL) {
-		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(handle, "MGCopyAnswer");
-	}
-	if (orig_mg_copy == NULL) {
-		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+	orig_mg_copy = NULL;
+	real = find_real_mg_copy();
+	if (real != NULL) {
+		orig_mg_copy = (CFTypeRef (*)(CFStringRef))real;
+		if (mg_orig_logged == 0) {
+			char line[160];
+			int n = snprintf(line, sizeof(line),
+			    "SONGYUAN FIX: exe=%s mg_orig real=1\n", executable_name());
+			mg_orig_logged = 1;
+			if (n > 0) {
+				say(line);
+			}
+		}
 	}
 }
-
-static int mg_serial_logged;
 
 static CFTypeRef
 hook_mg_copy(CFStringRef key)
@@ -1286,7 +1527,12 @@ hook_mg_copy(CFStringRef key)
 	CFTypeRef out;
 
 	resolve_mg_copy();
-	ans = (orig_mg_copy != NULL && key != NULL) ? orig_mg_copy(key) : NULL;
+	if (orig_mg_copy != NULL && mg_ptr_is_hook((void *)orig_mg_copy)) {
+		orig_mg_copy = NULL;
+		resolve_mg_copy();
+	}
+	ans = (orig_mg_copy != NULL && key != NULL &&
+	    !mg_ptr_is_hook((void *)orig_mg_copy)) ? orig_mg_copy(key) : NULL;
 	out = copy_mg_fallback(key, ans);
 	if (mg_serial_logged == 0 && key_is(key, "SerialNumber")) {
 		char line[160];
@@ -1882,7 +2128,7 @@ camera_fixes_later(void *ctx)
 }
 
 static id
-software_ci_options(void)
+software_ci_options_from(id opts)
 {
 	id dict;
 	id key;
@@ -1892,19 +2138,32 @@ software_ci_options(void)
 	(void)dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW);
 	yes = (id)kCFBooleanTrue;
 	key = (id)CFSTR("kCIContextUseSoftwareRenderer");
-	dict = ((id (*)(id, SEL, id, id))objc_msgSend)(objc_getClass("NSDictionary"),
-	    sel_registerName("dictionaryWithObject:forKey:"), yes, key);
+	if (opts != NULL) {
+		dict = ((id (*)(id, SEL))objc_msgSend)(opts, sel_registerName("mutableCopy"));
+	} else {
+		dict = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSMutableDictionary"),
+		    sel_registerName("dictionary"));
+	}
+	if (dict != NULL) {
+		((void (*)(id, SEL, id, id))objc_msgSend)(dict,
+		    sel_registerName("setObject:forKey:"), yes, key);
+	}
 	return dict;
+}
+
+static id
+software_ci_options(void)
+{
+	return software_ci_options_from(NULL);
 }
 
 static id
 ci_ctx_opts(id self, SEL cmd, id opts)
 {
-	id sw = software_ci_options();
+	id sw = software_ci_options_from(opts);
 	char line[160];
 	int n;
 
-	(void)opts;
 	n = snprintf(line, sizeof(line),
 	    "SONGYUAN FIX: exe=%s ci_software=1\n", executable_name());
 	if (n > 0) {
@@ -1912,6 +2171,17 @@ ci_ctx_opts(id self, SEL cmd, id opts)
 	}
 	if (orig_ci_ctx_opts != NULL) {
 		return orig_ci_ctx_opts(self, cmd, sw != NULL ? sw : opts);
+	}
+	return NULL;
+}
+
+static id
+ci_eagl_opts(id self, SEL cmd, id eagl, id opts)
+{
+	id sw = software_ci_options_from(opts);
+
+	if (orig_ci_eagl != NULL) {
+		return orig_ci_eagl(self, cmd, eagl, sw != NULL ? sw : opts);
 	}
 	return NULL;
 }
@@ -1980,10 +2250,17 @@ install_gl_fixes(void)
 			method_setImplementation(method, (IMP)ci_ctx_opts);
 			hooked++;
 		}
+		method = class_getClassMethod(cls,
+		    sel_registerName("internalContextWithEAGLContext:options:"));
+		if (method != NULL && orig_ci_eagl == NULL) {
+			orig_ci_eagl = (id (*)(id, SEL, id, id))method_getImplementation(method);
+			method_setImplementation(method, (IMP)ci_eagl_opts);
+			hooked++;
+		}
 	}
 	if (strcmp(exe, "mediaserverd") == 0) {
 		(void)dlopen("/System/Library/PrivateFrameworks/CMCapture.framework/CMCapture",
-		    RTLD_NOW);
+		    RTLD_NOW | RTLD_GLOBAL);
 		cls = objc_getClass("BWCoreImageFilterRenderer");
 		if (cls != NULL) {
 			method = class_getClassMethod(cls,
@@ -2008,7 +2285,9 @@ install_gl_fixes(void)
 		}
 	}
 	n = snprintf(line, sizeof(line),
-	    "SONGYUAN FIX: exe=%s gl_hooks=%d\n", exe, hooked);
+	    "SONGYUAN FIX: exe=%s gl_hooks=%d ci=%d eagl=%d bw=%d\n",
+	    exe, hooked, orig_ci_ctx_opts != NULL, orig_ci_eagl != NULL,
+	    orig_bw_prewarm != NULL);
 	if (n > 0) {
 		say(line);
 	}
@@ -2320,6 +2599,7 @@ start(void)
 	const char *exe = executable_name();
 
 	ensure_shared_env();
+	resolve_mg_copy();
 	if (!camera_exe(exe)) {
 		install_mg_fallback();
 		install_app_fixes();
