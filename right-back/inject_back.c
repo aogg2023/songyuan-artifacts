@@ -1365,7 +1365,7 @@ mg_symtab_find(const struct mach_header_64 *hdr, intptr_t slide, const char *wan
 }
 
 static void *
-mg_trie_find(const uint8_t *trie, uint32_t size, const char *want, intptr_t slide)
+mg_trie_find(const uint8_t *trie, uint32_t size, const char *want, const void *hdr)
 {
 	const uint8_t *end = trie + size;
 	const uint8_t *p = trie;
@@ -1395,7 +1395,7 @@ mg_trie_find(const uint8_t *trie, uint32_t size, const char *want, intptr_t slid
 				if (!mg_uleb(&tp, end, &addr)) {
 					return NULL;
 				}
-				return (void *)((uintptr_t)slide + (uintptr_t)addr);
+				return (void *)((uintptr_t)hdr + (uintptr_t)addr);
 			}
 			return NULL;
 		}
@@ -1463,9 +1463,22 @@ mg_image_export(const struct mach_header *mh, intptr_t slide, const char *want)
 			sz = di->export_size;
 		}
 		if (off != 0 && sz != 0) {
-			found = mg_trie_find(mg_linkedit_ptr(hdr, slide, off), sz, want, slide);
+			const uint8_t *trie = mg_linkedit_ptr(hdr, slide, off);
+			found = mg_trie_find(trie, sz, want, hdr);
 			if (found != NULL) {
 				return found;
+			}
+			if (want[0] != '_') {
+				char under[64];
+				size_t nlen = strlen(want);
+				if (nlen + 2 < sizeof(under)) {
+					under[0] = '_';
+					memcpy(under + 1, want, nlen + 1);
+					found = mg_trie_find(trie, sz, under, hdr);
+					if (found != NULL) {
+						return found;
+					}
+				}
 			}
 		}
 		cmdp += lc->cmdsize;
