@@ -829,6 +829,12 @@ hook_MGCopyAnswer(CFStringRef key)
 	if (orig_mg_copy == NULL) {
 		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_NEXT, "MGCopyAnswer");
 	}
+	if (orig_mg_copy == NULL) {
+		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+	}
+	if (orig_mg_copy == hook_MGCopyAnswer) {
+		orig_mg_copy = NULL;
+	}
 	value = orig_mg_copy != NULL ? orig_mg_copy(key) : NULL;
 	exe = executable_name();
 	if (strcmp(exe, "Preferences") != 0 || key == NULL) {
@@ -855,7 +861,7 @@ hook_MGCopyAnswer(CFStringRef key)
 	return value;
 }
 
-extern CFTypeRef MGCopyAnswer(CFStringRef key);
+extern CFTypeRef MGCopyAnswer(CFStringRef key) __attribute__((weak_import));
 
 __attribute__((used)) static struct {
 	const void *replacement;
