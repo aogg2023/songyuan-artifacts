@@ -80,6 +80,8 @@ static CFTypeRef (*orig_mg_copy)(CFStringRef);
 static int mg_rebind_slots;
 static int mg_hook_ready;
 static int gestalt_filled;
+static void (*orig_av_startrunning)(id, SEL);
+static id (*orig_cam_prewarm)(id, SEL);
 static const char k_state = 0;
 
 static void
@@ -1734,6 +1736,84 @@ camera_exe(const char *exe)
 }
 
 static void
+av_startrunning(id self, SEL cmd)
+{
+	char line[160];
+	int n;
+
+	(void)self;
+	(void)cmd;
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s av_startrunning skip=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static id
+cam_prewarm(id self, SEL cmd)
+{
+	char line[160];
+	int n;
+
+	(void)self;
+	(void)cmd;
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s cam_prewarm skip=1\n", executable_name());
+	if (n > 0) {
+		say(line);
+	}
+	return NULL;
+}
+
+static void
+install_camera_fixes(void)
+{
+	const char *exe = executable_name();
+	Class cls;
+	Method method;
+	char line[200];
+	int n;
+	int hooked = 0;
+
+	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0 &&
+	    strcmp(exe, "Measure") != 0 && strcmp(exe, "Magnifier") != 0) {
+		return;
+	}
+	(void)dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_NOW);
+	cls = objc_getClass("AVCaptureSession");
+	if (cls != NULL) {
+		method = class_getInstanceMethod(cls, sel_registerName("startRunning"));
+		if (method != NULL && orig_av_startrunning == NULL) {
+			orig_av_startrunning = (void (*)(id, SEL))method_getImplementation(method);
+			method_setImplementation(method, (IMP)av_startrunning);
+			hooked++;
+		}
+	}
+	cls = objc_getClass("CAMCaptureEngine");
+	if (cls != NULL) {
+		method = class_getInstanceMethod(cls, sel_registerName("prewarmedCaptureSession"));
+		if (method != NULL && orig_cam_prewarm == NULL) {
+			orig_cam_prewarm = (id (*)(id, SEL))method_getImplementation(method);
+			method_setImplementation(method, (IMP)cam_prewarm);
+			hooked++;
+		}
+	}
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s camera_hooks=%d\n", exe, hooked);
+	if (n > 0) {
+		say(line);
+	}
+}
+
+static void
+camera_fixes_later(void *ctx)
+{
+	(void)ctx;
+	install_camera_fixes();
+}
+
+static void
 install_app_fixes(void)
 {
 	const char *exe = executable_name();
@@ -2025,6 +2105,11 @@ start(void)
 		install_mg_fallback();
 		install_app_fixes();
 		photos_probe_now();
+	} else {
+		install_camera_fixes();
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1LL * NSEC_PER_SEC),
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+		    NULL, camera_fixes_later);
 	}
 	probe_a();
 	if (probe_wanted(exe) || strcmp(exe, "MobileSlideShow") == 0) {
