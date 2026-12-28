@@ -58,6 +58,7 @@ static unsigned long (*orig_music_auth)(id, SEL);
 static id (*orig_music_dbpath)(id, SEL);
 static id (*orig_px_app_library)(id, SEL);
 static id (*orig_search_dir)(id, SEL);
+static id (*orig_recent_url)(id, SEL);
 static const char k_state = 0;
 
 static void
@@ -733,6 +734,16 @@ search_dir(id self, SEL cmd)
 	return nsstr("/var/mobile/Media/PhotoData/Caches/search");
 }
 
+static id
+recent_url(id self, SEL cmd)
+{
+	(void)self;
+	(void)cmd;
+	return ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"),
+	    sel_registerName("fileURLWithPath:"),
+	    nsstr("/var/mobile/Media/PhotoData/Caches/search/RecentSearches.plist"));
+}
+
 static void
 install_app_fixes(void)
 {
@@ -794,16 +805,24 @@ install_app_fixes(void)
 				method_setImplementation(method, (IMP)search_dir);
 			}
 		}
-		if (orig_px_app_library == NULL && orig_search_dir == NULL) {
+		cls = objc_getClass("PXSearchHistoryManager");
+		if (cls != NULL) {
+			method = class_getInstanceMethod(cls, sel_registerName("_recentSearchesFileURL"));
+			if (method != NULL && orig_recent_url == NULL) {
+				orig_recent_url = (id (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)recent_url);
+			}
+		}
+		if (orig_px_app_library == NULL && orig_search_dir == NULL && orig_recent_url == NULL) {
 			return;
 		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d\n",
-		    exe, orig_px_app_library != NULL, orig_search_dir != NULL);
+		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d search_url=%d\n",
+		    exe, orig_px_app_library != NULL, orig_search_dir != NULL, orig_recent_url != NULL);
 		if (n > 0) {
 			say(line);
 		}
-		app_fixed = orig_search_dir != NULL;
+		app_fixed = orig_recent_url != NULL;
 		return;
 	}
 	app_fixed = 1;
