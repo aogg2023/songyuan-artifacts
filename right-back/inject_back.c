@@ -58,6 +58,7 @@ static Class proxy_class;
 static void (*orig_will_appear)(id, SEL, signed char);
 static void (*orig_set_delegate)(id, SEL, id);
 static void install_app_fixes(void);
+static int camera_exe(const char *exe);
 static int swizzled;
 static int app_fixed;
 static unsigned long (*orig_music_auth)(id, SEL);
@@ -618,7 +619,9 @@ probe_later(void *ctx)
 	mach_port_t bp = MACH_PORT_NULL;
 
 	(void)ctx;
-	install_app_fixes();
+	if (!camera_exe(exe)) {
+		install_app_fixes();
+	}
 	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
 	if (strcmp(exe, "mediaserverd") == 0) {
 		cmcapture = image_loaded("CMCapture.framework/CMCapture");
@@ -1243,6 +1246,8 @@ install_mg_fallback(void)
 			continue;
 		}
 		if (image != NULL && strstr(image, "SpringBoard") == NULL &&
+		    strstr(image, "Preferences") == NULL &&
+		    strstr(image, "PSGAbout") == NULL &&
 		    (strncmp(image, "/System/", 8) == 0 ||
 		    strncmp(image, "/usr/lib/", 9) == 0 ||
 		    strncmp(image, "/Library/", 9) == 0)) {
