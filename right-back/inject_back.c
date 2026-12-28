@@ -834,7 +834,7 @@ photos_rewrite_sections(id self, SEL cmd, unsigned long (*orig)(id, SEL), const 
 	int nw;
 
 	n = orig != NULL ? orig(self, cmd) : 0;
-	out = n == 1 ? n : 1;
+	out = n;
 	if (photos_call_prints < 8) {
 		photos_call_prints++;
 		cls = self != NULL ? class_getName(object_getClass(self)) : "nil";
@@ -998,7 +998,14 @@ photos_collection_guard(id self, SEL cmd, unsigned long section,
     id (*orig)(id, SEL, unsigned long))
 {
 	id col;
+	unsigned long n;
+	unsigned long (*orig_sections)(id, SEL);
 
+	orig_sections = orig == orig_photokit_collection ? orig_photokit_sections : orig_photos_sections;
+	n = photos_real_sections(self, orig_sections);
+	if (n == 0 || section >= n) {
+		return photos_fallback_collection();
+	}
 	col = orig != NULL ? orig(self, cmd, section) : NULL;
 	if (col != NULL) {
 		return col;
