@@ -24,7 +24,7 @@ env:
   MACHINE_CONFIG: ${{ inputs.machine_config || 'PANDORA' }}
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - name: Check out the patch set
