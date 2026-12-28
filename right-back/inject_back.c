@@ -8,8 +8,14 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
+#include <mach-o/fixup-chains.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#if __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +69,8 @@ static unsigned long (*orig_photos_sections)(id, SEL);
 static unsigned long (*orig_photokit_sections)(id, SEL);
 static int photos_call_prints;
 static CFTypeRef (*orig_mg_copy)(CFStringRef);
+static int mg_rebind_slots;
+static int mg_hook_ready;
 static const char k_state = 0;
 
 static void
@@ -848,22 +856,415 @@ hook_ulong_method(const char *clsname, const char *selname,
 	return *orig != NULL;
 }
 
+static int
+cfstring_empty(CFTypeRef obj)
+{
+	if (obj == NULL) {
+		return 1;
+	}
+	if (CFGetTypeID(obj) != CFStringGetTypeID()) {
+		return 0;
+	}
+	return CFStringGetLength((CFStringRef)obj) < 1;
+}
+
+static CFTypeRef
+copy_cstr_cf(const char *text)
+{
+	return CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
+}
+
+static CFTypeRef
+copy_cf_as_string(CFTypeRef obj)
+{
+	const UInt8 *bytes;
+	CFIndex len;
+
+	if (obj == NULL) {
+		return NULL;
+	}
+	if (CFGetTypeID(obj) == CFStringGetTypeID()) {
+		CFRetain(obj);
+		return obj;
+	}
+	if (CFGetTypeID(obj) != CFDataGetTypeID()) {
+		return NULL;
+	}
+	len = CFDataGetLength((CFDataRef)obj);
+	bytes = CFDataGetBytePtr((CFDataRef)obj);
+	if (bytes == NULL || len < 1) {
+		return NULL;
+	}
+	if (bytes[len - 1] == 0) {
+		len -= 1;
+	}
+	if (len < 1) {
+		return NULL;
+	}
+	return CFStringCreateWithBytes(kCFAllocatorDefault, bytes, len, kCFStringEncodingUTF8, false);
+}
+
+static CFTypeRef
+copy_platform_prop(CFStringRef key)
+{
+	io_service_t platform;
+	CFTypeRef prop;
+	CFTypeRef text;
+
+	platform = IOServiceGetMatchingService(0, IOServiceMatching("IOPlatformExpertDevice"));
+	if (platform == 0) {
+		return NULL;
+	}
+	prop = IORegistryEntryCreateCFProperty(platform, key, kCFAllocatorDefault, 0);
+	IOObjectRelease(platform);
+	text = copy_cf_as_string(prop);
+	if (prop != NULL) {
+		CFRelease(prop);
+	}
+	return text;
+}
+
+static CFTypeRef
+copy_iodt_prop(CFStringRef key)
+{
+	io_registry_entry_t entry;
+	CFTypeRef prop;
+	CFTypeRef text;
+
+	entry = IORegistryEntryFromPath(0, "IODeviceTree:/");
+	if (entry == 0) {
+		return NULL;
+	}
+	prop = IORegistryEntryCreateCFProperty(entry, key, kCFAllocatorDefault, 0);
+	IOObjectRelease(entry);
+	text = copy_cf_as_string(prop);
+	if (prop != NULL) {
+		CFRelease(prop);
+	}
+	return text;
+}
+
+static int
+key_is(CFStringRef key, const char *name)
+{
+	CFStringRef want;
+	int eq;
+
+	if (key == NULL) {
+		return 0;
+	}
+	want = CFStringCreateWithCString(kCFAllocatorDefault, name, kCFStringEncodingUTF8);
+	if (want == NULL) {
+		return 0;
+	}
+	eq = CFStringCompare(key, want, 0) == kCFCompareEqualTo;
+	CFRelease(want);
+	return eq;
+}
+
+static CFTypeRef
+copy_mg_fallback(CFStringRef key, CFTypeRef ans)
+{
+	CFTypeRef filled;
+
+	if (!cfstring_empty(ans) && ans != NULL) {
+		return ans;
+	}
+	filled = NULL;
+	if (key_is(key, "SerialNumber")) {
+		filled = copy_platform_prop(CFSTR("IOPlatformSerialNumber"));
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_platform_prop(CFSTR("serial-number"));
+		}
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_cstr_cf("a928b15f");
+		}
+	} else if (key_is(key, "ModelNumber")) {
+		filled = copy_iodt_prop(CFSTR("model-number"));
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_platform_prop(CFSTR("model-number"));
+		}
+		if (cfstring_empty(filled)) {
+			if (filled != NULL) {
+				CFRelease(filled);
+			}
+			filled = copy_cstr_cf("M098FE");
+		}
+	}
+	if (filled == NULL) {
+		return ans;
+	}
+	if (ans != NULL) {
+		CFRelease(ans);
+	}
+	return filled;
+}
+
+static void
+resolve_mg_copy(void)
+{
+	void *handle;
+
+	if (orig_mg_copy != NULL) {
+		return;
+	}
+	handle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
+	if (handle != NULL) {
+		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(handle, "MGCopyAnswer");
+	}
+	if (orig_mg_copy == NULL) {
+		orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+	}
+}
+
+static CFTypeRef
+hook_mg_copy(CFStringRef key)
+{
+	CFTypeRef ans;
+
+	resolve_mg_copy();
+	ans = (orig_mg_copy != NULL && key != NULL) ? orig_mg_copy(key) : NULL;
+	return copy_mg_fallback(key, ans);
+}
+
 static CFTypeRef
 copy_mg_answer(CFStringRef key)
 {
-	if (orig_mg_copy == NULL) {
-		void *handle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_NOW);
-		if (handle != NULL) {
-			orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(handle, "MGCopyAnswer");
+	return hook_mg_copy(key);
+}
+
+static int
+name_is_mg(const char *name)
+{
+	if (name == NULL) {
+		return 0;
+	}
+	if (name[0] == '_') {
+		name++;
+	}
+	return strcmp(name, "MGCopyAnswer") == 0;
+}
+
+static void *
+sign_hook_ptr(void *fn, void *slot, int auth, int key, uint16_t diversity, int addr_div)
+{
+#if __has_feature(ptrauth_calls)
+	uint64_t disc;
+
+	if (!auth) {
+		return fn;
+	}
+	disc = addr_div ? ptrauth_blend_discriminator(slot, diversity) : diversity;
+	if (key == 0) {
+		return ptrauth_sign_unauthenticated(fn, ptrauth_key_asia, disc);
+	}
+	if (key == 1) {
+		return ptrauth_sign_unauthenticated(fn, ptrauth_key_asib, disc);
+	}
+	if (key == 2) {
+		return ptrauth_sign_unauthenticated(fn, ptrauth_key_asda, disc);
+	}
+	return ptrauth_sign_unauthenticated(fn, ptrauth_key_asdb, disc);
+#else
+	(void)slot;
+	(void)auth;
+	(void)key;
+	(void)diversity;
+	(void)addr_div;
+	return fn;
+#endif
+}
+
+static void
+write_slot(void **slot, void *value)
+{
+	vm_address_t page;
+	vm_size_t psz = 16384;
+
+	page = (vm_address_t)slot & ~(vm_address_t)(psz - 1);
+	(void)vm_protect(mach_task_self(), page, psz, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+	*slot = value;
+	mg_rebind_slots++;
+}
+
+static void
+rebind_chained_image(const struct mach_header *mh, intptr_t slide)
+{
+	const struct mach_header_64 *hdr = (const struct mach_header_64 *)mh;
+	const uint8_t *cmdp;
+	uint32_t i;
+	uint32_t dataoff = 0;
+	uint32_t datasize = 0;
+	const struct dyld_chained_fixups_header *fix;
+	const struct dyld_chained_starts_in_image *starts;
+	const char *syms;
+
+	if (hdr->magic != MH_MAGIC_64) {
+		return;
+	}
+	cmdp = (const uint8_t *)(hdr + 1);
+	for (i = 0; i < hdr->ncmds; i++) {
+		const struct load_command *lc = (const struct load_command *)cmdp;
+		if (lc->cmd == LC_DYLD_CHAINED_FIXUPS) {
+			const struct linkedit_data_command *dc = (const struct linkedit_data_command *)lc;
+			dataoff = dc->dataoff;
+			datasize = dc->datasize;
 		}
-		if (orig_mg_copy == NULL) {
-			orig_mg_copy = (CFTypeRef (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+		cmdp += lc->cmdsize;
+	}
+	if (dataoff == 0 || datasize < sizeof(*fix)) {
+		return;
+	}
+	/* dataoff is a file offset; for mapped images use LINKEDIT. Walk segments. */
+	{
+		const uint8_t *p = (const uint8_t *)(hdr + 1);
+		uint64_t linkedit_vm = 0;
+		uint64_t linkedit_file = 0;
+		uint32_t c;
+		for (c = 0; c < hdr->ncmds; c++) {
+			const struct load_command *lc = (const struct load_command *)p;
+			if (lc->cmd == LC_SEGMENT_64) {
+				const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+				if (strcmp(seg->segname, "__LINKEDIT") == 0) {
+					linkedit_vm = seg->vmaddr;
+					linkedit_file = seg->fileoff;
+				}
+			}
+			p += lc->cmdsize;
+		}
+		if (linkedit_vm == 0) {
+			return;
+		}
+		fix = (const struct dyld_chained_fixups_header *)((uintptr_t)slide + linkedit_vm + (dataoff - linkedit_file));
+	}
+	starts = (const struct dyld_chained_starts_in_image *)((const uint8_t *)fix + fix->starts_offset);
+	syms = (const char *)fix + fix->symbols_offset;
+	for (i = 0; i < starts->seg_count; i++) {
+		uint32_t segoff = starts->seg_info_offset[i];
+		const struct dyld_chained_starts_in_segment *seg;
+		uint32_t page;
+		const uint8_t *segbase;
+		if (segoff == 0) {
+			continue;
+		}
+		seg = (const struct dyld_chained_starts_in_segment *)((const uint8_t *)starts + segoff);
+		segbase = (const uint8_t *)((uintptr_t)slide + seg->segment_offset);
+		for (page = 0; page < seg->page_count; page++) {
+			uint16_t start = seg->page_start[page];
+			uint8_t *loc;
+			if (start == DYLD_CHAINED_PTR_START_NONE) {
+				continue;
+			}
+			loc = (uint8_t *)segbase + page * seg->page_size + start;
+			for (;;) {
+				uint16_t next = 0;
+				int is_bind = 0;
+				uint32_t ordinal = 0;
+				int auth = 0;
+				int key = 0;
+				uint16_t diversity = 0;
+				int addr_div = 0;
+				if (seg->pointer_format == DYLD_CHAINED_PTR_64 ||
+				    seg->pointer_format == DYLD_CHAINED_PTR_64_OFFSET) {
+					uint64_t raw = *(uint64_t *)loc;
+					next = (uint16_t)((raw >> 51) & 0xFFF);
+					is_bind = (int)((raw >> 63) & 1);
+					ordinal = (uint32_t)(raw & 0xFFFFFF);
+				} else {
+					uint64_t raw = *(uint64_t *)loc;
+					next = (uint16_t)((raw >> 51) & 0x7FF);
+					is_bind = (int)((raw >> 62) & 1);
+					auth = (int)((raw >> 63) & 1);
+					ordinal = (uint32_t)(raw & 0xFFFFFF);
+					if (seg->pointer_format == DYLD_CHAINED_PTR_ARM64E_USERLAND24) {
+						ordinal = (uint32_t)(raw & 0xFFFFFF);
+					}
+					if (auth) {
+						key = (int)((raw >> 49) & 3);
+						diversity = (uint16_t)((raw >> 32) & 0xFFFF);
+						addr_div = (int)((raw >> 48) & 1);
+					}
+				}
+				if (is_bind) {
+					const char *nm = NULL;
+					if (fix->imports_format == DYLD_CHAINED_IMPORT) {
+						const struct dyld_chained_import *imp =
+						    (const struct dyld_chained_import *)((const uint8_t *)fix + fix->imports_offset);
+						nm = syms + imp[ordinal].name_offset;
+					} else if (fix->imports_format == DYLD_CHAINED_IMPORT_ADDEND) {
+						const struct dyld_chained_import_addend *imp =
+						    (const struct dyld_chained_import_addend *)((const uint8_t *)fix + fix->imports_offset);
+						nm = syms + imp[ordinal].name_offset;
+					} else {
+						const struct dyld_chained_import_addend64 *imp =
+						    (const struct dyld_chained_import_addend64 *)((const uint8_t *)fix + fix->imports_offset);
+						nm = syms + imp[ordinal].name_offset;
+					}
+					if (name_is_mg(nm)) {
+						void *repl = sign_hook_ptr((void *)hook_mg_copy, loc, auth, key, diversity, addr_div);
+						write_slot((void **)loc, repl);
+					}
+				}
+				if (next == 0) {
+					break;
+				}
+				loc += (uint32_t)next * 4;
+			}
 		}
 	}
-	if (orig_mg_copy == NULL || key == NULL) {
-		return NULL;
+}
+
+static void
+install_mg_fallback(void)
+{
+	uint32_t i;
+	uint32_t n;
+	char line[200];
+	int nw;
+	const char *exe = executable_name();
+
+	if (mg_hook_ready) {
+		return;
 	}
-	return orig_mg_copy(key);
+	resolve_mg_copy();
+	n = _dyld_image_count();
+	for (i = 0; i < n; i++) {
+		const char *image = _dyld_get_image_name(i);
+		if (image != NULL && strstr(image, "libredwood-back.dylib") != NULL) {
+			continue;
+		}
+		if (image != NULL && strstr(image, "SpringBoard") == NULL &&
+		    (strncmp(image, "/System/", 8) == 0 ||
+		    strncmp(image, "/usr/lib/", 9) == 0 ||
+		    strncmp(image, "/Library/", 9) == 0)) {
+			continue;
+		}
+		rebind_chained_image(_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i));
+	}
+	mg_hook_ready = 1;
+	nw = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s mg_hook=%d slots=%d\n",
+	    exe, orig_mg_copy != NULL, mg_rebind_slots);
+	if (nw > 0) {
+		say(line);
+	}
+}
+
+static int
+camera_exe(const char *exe)
+{
+	return strcmp(exe, "Camera") == 0 || strcmp(exe, "FaceTime") == 0 ||
+	    strcmp(exe, "Measure") == 0 || strcmp(exe, "Magnifier") == 0 ||
+	    strcmp(exe, "mediaserverd") == 0 || strcmp(exe, "applecamerad") == 0;
 }
 
 static void
@@ -961,24 +1362,30 @@ install_app_fixes(void)
 		CFTypeRef model;
 		CFTypeRef region;
 		CFTypeRef ioreg_serial;
+		CFTypeRef ioreg_model;
 		io_service_t platform;
 		char serial_buf[64];
 		char model_buf[64];
 		char region_buf[64];
 		char ioreg_buf[64];
+		char model_ioreg_buf[64];
 
 		serial_buf[0] = 0;
 		model_buf[0] = 0;
 		region_buf[0] = 0;
 		ioreg_buf[0] = 0;
+		model_ioreg_buf[0] = 0;
 		serial = copy_mg_answer(CFSTR("SerialNumber"));
 		model = copy_mg_answer(CFSTR("ModelNumber"));
 		region = copy_mg_answer(CFSTR("RegionInfo"));
 		platform = IOServiceGetMatchingService(0, IOServiceMatching("IOPlatformExpertDevice"));
 		ioreg_serial = NULL;
+		ioreg_model = NULL;
 		if (platform != 0) {
 			ioreg_serial = IORegistryEntryCreateCFProperty(platform,
 			    CFSTR("IOPlatformSerialNumber"), kCFAllocatorDefault, 0);
+			ioreg_model = IORegistryEntryCreateCFProperty(platform,
+			    CFSTR("model-number"), kCFAllocatorDefault, 0);
 			IOObjectRelease(platform);
 		}
 		if (serial != NULL && CFGetTypeID(serial) == CFStringGetTypeID()) {
@@ -993,9 +1400,18 @@ install_app_fixes(void)
 		if (ioreg_serial != NULL && CFGetTypeID(ioreg_serial) == CFStringGetTypeID()) {
 			CFStringGetCString((CFStringRef)ioreg_serial, ioreg_buf, sizeof(ioreg_buf), kCFStringEncodingUTF8);
 		}
+		if (ioreg_model != NULL) {
+			CFTypeRef model_text = copy_cf_as_string(ioreg_model);
+			if (model_text != NULL && CFGetTypeID(model_text) == CFStringGetTypeID()) {
+				CFStringGetCString((CFStringRef)model_text, model_ioreg_buf, sizeof(model_ioreg_buf), kCFStringEncodingUTF8);
+			}
+			if (model_text != NULL) {
+				CFRelease(model_text);
+			}
+		}
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s ioreg=%s\n",
-		    serial_buf, model_buf, region_buf, ioreg_buf);
+		    "SONGYUAN FIX: exe=Preferences serial=%s model=%s region=%s ioreg=%s model_ioreg=%s\n",
+		    serial_buf, model_buf, region_buf, ioreg_buf, model_ioreg_buf);
 		if (n > 0) {
 			say(line);
 		}
@@ -1010,6 +1426,9 @@ install_app_fixes(void)
 		}
 		if (ioreg_serial != NULL) {
 			CFRelease(ioreg_serial);
+		}
+		if (ioreg_model != NULL) {
+			CFRelease(ioreg_model);
 		}
 		app_fixed = 1;
 		return;
@@ -1086,8 +1505,11 @@ start(void)
 	const char *exe = executable_name();
 
 	ensure_shared_env();
-	install_app_fixes();
-	photos_probe_now();
+	install_mg_fallback();
+	if (!camera_exe(exe)) {
+		install_app_fixes();
+		photos_probe_now();
+	}
 	probe_a();
 	if (probe_wanted(exe) || strcmp(exe, "MobileSlideShow") == 0) {
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
