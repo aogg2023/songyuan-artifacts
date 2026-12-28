@@ -1,7 +1,5 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
-#include <IOKit/ps/IOPowerSources.h>
-#include <IOKit/ps/IOPSKeys.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -18,6 +16,9 @@
 #include <unistd.h>
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
+extern CFTypeRef IOPSCopyPowerSourcesInfo(void);
+extern CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef blob);
+extern CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef blob, CFTypeRef ps);
 
 struct rb_rect_s {
 	double x, y, w, h;
@@ -648,15 +649,15 @@ probe_later(void *ctx)
 			desc = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, 0));
 		}
 		if (desc != NULL) {
-			num = CFDictionaryGetValue(desc, CFSTR(kIOPSCurrentCapacityKey));
+			num = CFDictionaryGetValue(desc, CFSTR("Current Capacity"));
 			if (num != NULL) {
 				CFNumberGetValue(num, kCFNumberIntType, &current);
 			}
-			num = CFDictionaryGetValue(desc, CFSTR(kIOPSMaxCapacityKey));
+			num = CFDictionaryGetValue(desc, CFSTR("Max Capacity"));
 			if (num != NULL) {
 				CFNumberGetValue(num, kCFNumberIntType, &max);
 			}
-			flag = CFDictionaryGetValue(desc, CFSTR(kIOPSIsChargingKey));
+			flag = CFDictionaryGetValue(desc, CFSTR("Is Charging"));
 			if (flag != NULL) {
 				charging = CFBooleanGetValue(flag) ? 1 : 0;
 			}
