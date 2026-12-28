@@ -952,7 +952,8 @@ install_app_fixes(void)
 		if (n > 0) {
 			say(line);
 		}
-		app_fixed = orig_recent_url != NULL;
+		app_fixed = orig_px_app_library != NULL && orig_search_dir != NULL &&
+		    orig_recent_url != NULL && orig_photos_sections != NULL;
 		return;
 	}
 	if (strcmp(exe, "Preferences") == 0) {
