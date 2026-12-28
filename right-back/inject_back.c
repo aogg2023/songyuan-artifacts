@@ -55,6 +55,11 @@ static Class proxy_class;
 static void (*orig_will_appear)(id, SEL, signed char);
 static void (*orig_set_delegate)(id, SEL, id);
 static int swizzled;
+static int app_fixed;
+static unsigned long (*orig_music_auth)(id, SEL);
+static id (*orig_music_dbpath)(id, SEL);
+static id (*orig_px_app_library)(id, SEL);
+static id (*orig_search_dir)(id, SEL);
 static const char k_state = 0;
 
 static void
@@ -603,6 +608,7 @@ probe_later(void *ctx)
 	mach_port_t bp = MACH_PORT_NULL;
 
 	(void)ctx;
+	install_app_fixes();
 	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
 	if (strcmp(exe, "mediaserverd") == 0) {
 		void *core;
@@ -818,38 +824,136 @@ ensure_shared_env(void)
 	}
 }
 
-static void
-start_capture_servers(void *ctx)
+static unsigned long
+music_auth(id self, SEL cmd)
 {
-	void *handle;
-	void (*fn)(void);
+	(void)self;
+	(void)cmd;
+	return 3;
+}
+
+static id
+music_dbpath(id self, SEL cmd)
+{
+	id path;
+	id cls;
+
+	path = orig_music_dbpath != NULL ? orig_music_dbpath(self, cmd) : NULL;
+	if (path != NULL) {
+		return path;
+	}
+	(void)dlopen("/System/Library/PrivateFrameworks/MusicLibrary.framework/MusicLibrary",
+	    RTLD_NOW);
+	cls = (id)objc_getClass("ML3MusicLibrary");
+	if (cls == NULL) {
+		return nsstr("/var/mobile/Media/iTunes_Control/iTunes/MediaLibrary.sqlitedb");
+	}
+	path = ((id (*)(id, SEL))objc_msgSend)(cls,
+	    sel_registerName("autoupdatingSharedLibraryPath"));
+	if (path != NULL) {
+		return path;
+	}
+	return nsstr("/var/mobile/Media/iTunes_Control/iTunes/MediaLibrary.sqlitedb");
+}
+
+static id
+px_app_library(id self, SEL cmd)
+{
+	id lib;
+
+	lib = orig_px_app_library != NULL ? orig_px_app_library(self, cmd) : NULL;
+	if (lib != NULL) {
+		return lib;
+	}
+	return ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("sharedPhotoLibrary"));
+}
+
+static id
+search_dir(id self, SEL cmd)
+{
+	id path;
+
+	path = orig_search_dir != NULL ? orig_search_dir(self, cmd) : NULL;
+	if (path != NULL) {
+		return path;
+	}
+	return nsstr("/var/mobile/Media/PhotoData/Caches/search");
+}
+
+static void
+install_app_fixes(void)
+{
+	const char *exe = executable_name();
+	Class cls;
+	Method method;
 	char line[200];
 	int n;
-	int lookup;
-	mach_port_t port = MACH_PORT_NULL;
-	mach_port_t bp = MACH_PORT_NULL;
 
-	(void)ctx;
-	handle = dlopen("/System/Library/PrivateFrameworks/CMCaptureCore.framework/CMCaptureCore",
-	    RTLD_NOW);
-	fn = NULL;
-	if (handle != NULL) {
-		fn = (void (*)(void))dlsym(handle, "FigStartCaptureServers");
+	if (app_fixed) {
+		return;
 	}
-	if (fn == NULL) {
-		fn = (void (*)(void))dlsym(RTLD_DEFAULT, "FigStartCaptureServers");
+	if (strcmp(exe, "Music") == 0 || strcmp(exe, "MusicWidgets") == 0 ||
+	    strcmp(exe, "Podcasts") == 0) {
+		(void)dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer",
+		    RTLD_NOW);
+		cls = objc_getClass("MPMediaLibrary");
+		if (cls == NULL) {
+			return;
+		}
+		method = class_getClassMethod(cls, sel_registerName("authorizationStatus"));
+		if (method != NULL && orig_music_auth == NULL) {
+			orig_music_auth = (unsigned long (*)(id, SEL))method_getImplementation(method);
+			method_setImplementation(method, (IMP)music_auth);
+		}
+		method = class_getInstanceMethod(cls, sel_registerName("databasePath"));
+		if (method != NULL && orig_music_dbpath == NULL) {
+			orig_music_dbpath = (id (*)(id, SEL))method_getImplementation(method);
+			method_setImplementation(method, (IMP)music_dbpath);
+		}
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN FIX: exe=%s music_auth=3 dbpath_fallback=1\n", exe);
+		if (n > 0) {
+			say(line);
+		}
+		app_fixed = orig_music_auth != NULL && orig_music_dbpath != NULL;
+		return;
 	}
-	if (fn != NULL) {
-		fn();
+	if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
+		(void)dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_NOW);
+		(void)dlopen("/System/Library/PrivateFrameworks/PhotosUICore.framework/PhotosUICore",
+		    RTLD_NOW);
+		(void)dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices",
+		    RTLD_NOW);
+		cls = objc_getClass("PHPhotoLibrary");
+		if (cls != NULL) {
+			method = class_getClassMethod(cls, sel_registerName("px_appPhotoLibrary"));
+			if (method != NULL && orig_px_app_library == NULL) {
+				orig_px_app_library = (id (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)px_app_library);
+			}
+		}
+		cls = objc_getClass("PLPhotoLibraryPathManager");
+		if (cls != NULL) {
+			method = class_getInstanceMethod(cls,
+			    sel_registerName("searchIndexManagerDatabaseDirectory"));
+			if (method != NULL && orig_search_dir == NULL) {
+				orig_search_dir = (id (*)(id, SEL))method_getImplementation(method);
+				method_setImplementation(method, (IMP)search_dir);
+			}
+		}
+		if (orig_px_app_library == NULL && orig_search_dir == NULL) {
+			return;
+		}
+		n = snprintf(line, sizeof(line),
+		    "SONGYUAN FIX: exe=%s photos_library_fallback=%d search_fallback=%d\n",
+		    exe, orig_px_app_library != NULL, orig_search_dir != NULL);
+		if (n > 0) {
+			say(line);
+		}
+		app_fixed = orig_search_dir != NULL;
+		return;
 	}
-	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
-	lookup = bootstrap_look_up(bp, "com.apple.coremedia.capturesource", &port);
-	n = snprintf(line, sizeof(line),
-	    "SONGYUAN FIX: exe=mediaserverd FigStartCaptureServers=%d lookup=%d port=%u\n",
-	    fn != NULL, lookup, (unsigned)port);
-	if (n > 0) {
-		say(line);
-	}
+	app_fixed = 1;
 }
 
 static void
@@ -935,6 +1039,7 @@ start(void)
 	const char *exe = executable_name();
 
 	ensure_shared_env();
+	install_app_fixes();
 	probe_a();
 	if (probe_wanted(exe)) {
 		int64_t delay_ns = 4LL * NSEC_PER_SEC;
