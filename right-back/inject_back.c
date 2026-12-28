@@ -16,9 +16,6 @@
 #include <unistd.h>
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
-extern CFTypeRef IOPSCopyPowerSourcesInfo(void);
-extern CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef blob);
-extern CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef blob, CFTypeRef ps);
 
 struct rb_rect_s {
 	double x, y, w, h;
@@ -557,9 +554,8 @@ probe_wanted(const char *name)
 	return strcmp(name, "Music") == 0 || strcmp(name, "Podcasts") == 0 ||
 	    strcmp(name, "MusicWidgets") == 0 || strcmp(name, "Camera") == 0 ||
 	    strcmp(name, "FaceTime") == 0 || strcmp(name, "mediaserverd") == 0 ||
-	    strcmp(name, "Photos") == 0 || strcmp(name, "MobileSlideShow") == 0 ||
-	    strcmp(name, "Measure") == 0 || strcmp(name, "Magnifier") == 0 ||
-	    strcmp(name, "SpringBoard") == 0;
+	    strcmp(name, "Photos") == 0 || strcmp(name, "Measure") == 0 ||
+	    strcmp(name, "Magnifier") == 0;
 }
 
 static int
@@ -594,7 +590,7 @@ static void
 probe_later(void *ctx)
 {
 	const char *exe = executable_name();
-	char line[320];
+	char line[240];
 	int n;
 	int cmcapture;
 	int fig;
@@ -612,74 +608,14 @@ probe_later(void *ctx)
 	install_app_fixes();
 	(void)task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
 	if (strcmp(exe, "mediaserverd") == 0) {
-		void *core;
-		void *cm;
-		int startsym;
-		int sourcesym;
-
 		cmcapture = image_loaded("CMCapture.framework/CMCapture");
 		fig = dlsym(RTLD_DEFAULT, "FigMediaServerStart") != NULL;
-		core = dlopen("/System/Library/PrivateFrameworks/CMCaptureCore.framework/CMCaptureCore",
-		    RTLD_NOW);
-		cm = dlopen("/System/Library/PrivateFrameworks/CMCapture.framework/CMCapture",
-		    RTLD_NOW);
-		startsym = (core != NULL && dlsym(core, "FigStartCaptureServers") != NULL) ||
-		    dlsym(RTLD_DEFAULT, "FigStartCaptureServers") != NULL;
-		sourcesym = (cm != NULL && dlsym(cm, "FigCaptureSourceServerStart") != NULL) ||
-		    dlsym(RTLD_DEFAULT, "FigCaptureSourceServerStart") != NULL;
 		kr = bootstrap_look_up(bp, "com.apple.coremedia.capturesource", &port);
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d fig=%d lookup=%d port=%u startsym=%d sourcesym=%d\n",
-		    exe, cmcapture, fig, (int)kr, (unsigned)port, startsym, sourcesym);
+		    "SONGYUAN PROBE_A: exe=%s cmcapture=%d fig=%d lookup=%d port=%u\n",
+		    exe, cmcapture, fig, (int)kr, (unsigned)port);
 		if (n > 0) {
 			say(line);
-		}
-		return;
-	}
-	if (strcmp(exe, "SpringBoard") == 0) {
-		CFTypeRef blob;
-		CFArrayRef list;
-		CFDictionaryRef desc;
-		int current;
-		int max;
-		int charging;
-		CFNumberRef num;
-		CFBooleanRef flag;
-
-		current = -1;
-		max = -1;
-		charging = -1;
-		blob = IOPSCopyPowerSourcesInfo();
-		list = blob != NULL ? IOPSCopyPowerSourcesList(blob) : NULL;
-		desc = NULL;
-		if (list != NULL && CFArrayGetCount(list) > 0) {
-			desc = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, 0));
-		}
-		if (desc != NULL) {
-			num = CFDictionaryGetValue(desc, CFSTR("Current Capacity"));
-			if (num != NULL) {
-				CFNumberGetValue(num, kCFNumberIntType, &current);
-			}
-			num = CFDictionaryGetValue(desc, CFSTR("Max Capacity"));
-			if (num != NULL) {
-				CFNumberGetValue(num, kCFNumberIntType, &max);
-			}
-			flag = CFDictionaryGetValue(desc, CFSTR("Is Charging"));
-			if (flag != NULL) {
-				charging = CFBooleanGetValue(flag) ? 1 : 0;
-			}
-		}
-		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s iops=%d current=%d max=%d charging=%d\n",
-		    exe, desc != NULL, current, max, charging);
-		if (n > 0) {
-			say(line);
-		}
-		if (list != NULL) {
-			CFRelease(list);
-		}
-		if (blob != NULL) {
-			CFRelease(blob);
 		}
 		return;
 	}
@@ -697,85 +633,6 @@ probe_later(void *ctx)
 	}
 	if (strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0 ||
 	    strcmp(exe, "MusicWidgets") == 0) {
-		id mlcls;
-		id ml3;
-		id shared_path;
-		id db_path;
-		int unit;
-		int exists;
-
-		(void)dlopen("/System/Library/PrivateFrameworks/MusicLibrary.framework/MusicLibrary",
-		    RTLD_NOW);
-		mlcls = (id)objc_getClass("ML3MusicLibrary");
-		shared_path = mlcls != NULL ?
-		    ((id (*)(id, SEL))objc_msgSend)(mlcls,
-			sel_registerName("autoupdatingSharedLibraryPath")) : NULL;
-		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s sharedPath=%s\n",
-		    exe, ns_utf8(shared_path));
-		if (n > 0) {
-			say(line);
-		}
-		ml3 = NULL;
-		if (mlcls != NULL) {
-			ml3 = ((id (*)(id, SEL))objc_msgSend)(mlcls, sel_registerName("alloc"));
-			ml3 = ((id (*)(id, SEL, id, signed char))objc_msgSend)(ml3,
-			    sel_registerName("initWithPath:isUnitTesting:"), NULL, 1);
-		}
-		db_path = ml3 != NULL ? msg(ml3, "databasePath") : NULL;
-		unit = ml3 != NULL ? msg_bool(ml3, "isUnitTesting") : -1;
-		exists = 0;
-		if (db_path != NULL) {
-			exists = stat(ns_utf8(db_path), &st) == 0;
-		}
-		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s ml3=%d dbPath=%s unit=%d exists=%d\n",
-		    exe, ml3 != NULL, ns_utf8(db_path), unit, exists);
-		if (n > 0) {
-			say(line);
-		}
-		{
-			int p7b;
-			id reader;
-			int pathexists;
-			id langmgr;
-			id mgr;
-			id resources;
-			id lang;
-
-			p7b = stat("/var/mobile/Media/iTunes_Control/iTunes/MediaLibrary.p7b", &st) == 0;
-			reader = ml3 != NULL ? msg(ml3, "checkoutReaderConnection") : NULL;
-			pathexists = reader != NULL ? msg_bool(reader, "databasePathExists") : -1;
-			langmgr = (id)objc_getClass("ML3LanguageResourceManager");
-			mgr = langmgr != NULL ?
-			    ((id (*)(id, SEL))objc_msgSend)(langmgr,
-				sel_registerName("sharedResourceManager")) : NULL;
-			resources = mgr != NULL ? msg(mgr, "resources") : NULL;
-			lang = resources != NULL ? msg(resources, "canonicalLanguageIdentifier") : NULL;
-			n = snprintf(line, sizeof(line),
-			    "SONGYUAN PROBE_A: exe=%s p7b=%d reader=%d pathexists=%d lang=%s\n",
-			    exe, p7b, reader != NULL, pathexists, ns_utf8(lang));
-			if (n > 0) {
-				say(line);
-			}
-			{
-				id writer;
-				int nsch;
-				int sch;
-
-				writer = ml3 != NULL ? msg(ml3, "checkoutWriterConnection") : NULL;
-				nsch = (ml3 != NULL && reader != NULL) ?
-				    msg_bool_id(ml3, "requiresNonSchemaUpdatesOnConnection:", reader) : -1;
-				sch = (ml3 != NULL && reader != NULL) ?
-				    msg_bool_id(ml3, "requiresSchemaOnlyUpdatesOnConnection:", reader) : -1;
-				n = snprintf(line, sizeof(line),
-				    "SONGYUAN PROBE_A: exe=%s nsch=%d sch=%d writer=%d\n",
-				    exe, nsch, sch, writer != NULL);
-				if (n > 0) {
-					say(line);
-				}
-			}
-		}
 		lib = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("MPMediaLibrary"),
 		    sel_registerName("defaultMediaLibrary"));
 		path = lib != NULL ? msg(lib, "databasePath") : NULL;
@@ -789,16 +646,11 @@ probe_later(void *ctx)
 		return;
 	}
 	if (strcmp(exe, "Photos") == 0 || strcmp(exe, "MobileSlideShow") == 0) {
-		long long lasize;
-		long long dbsize;
-
 		libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
-		lasize = libraryavailable ? (long long)st.st_size : -1;
 		photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
-		dbsize = photosdb ? (long long)st.st_size : -1;
 		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d lasize=%lld dbsize=%lld\n",
-		    exe, libraryavailable, photosdb, lasize, dbsize);
+		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d\n",
+		    exe, libraryavailable, photosdb);
 		if (n > 0) {
 			say(line);
 		}
@@ -997,20 +849,6 @@ probe_a(void)
 	if (n > 0) {
 		say(line);
 	}
-	if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0) {
-		int libraryavailable;
-		int photosdb;
-
-		libraryavailable = stat("/var/mobile/Media/PhotoData/Caches/libraryavailable", &st) == 0;
-		photosdb = stat("/var/mobile/Media/PhotoData/Photos.sqlite", &st) == 0;
-		n = snprintf(line, sizeof(line),
-		    "SONGYUAN PROBE_A: exe=%s libraryavailable=%d photosdb=%d\n",
-		    exe, libraryavailable, photosdb);
-		if (n > 0) {
-			say(line);
-		}
-		return;
-	}
 	if (strcmp(exe, "Camera") != 0 && strcmp(exe, "FaceTime") != 0 &&
 	    strcmp(exe, "Measure") != 0 && strcmp(exe, "Magnifier") != 0) {
 		return;
@@ -1042,14 +880,8 @@ start(void)
 	ensure_shared_env();
 	install_app_fixes();
 	probe_a();
-	if (probe_wanted(exe)) {
-		int64_t delay_ns = 4LL * NSEC_PER_SEC;
-
-		if (strcmp(exe, "MobileSlideShow") == 0 || strcmp(exe, "Photos") == 0 ||
-		    strcmp(exe, "Music") == 0 || strcmp(exe, "Podcasts") == 0) {
-			delay_ns = 100LL * NSEC_PER_MSEC;
-		}
-		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
+	if (probe_wanted(exe) || strcmp(exe, "MobileSlideShow") == 0) {
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4LL * NSEC_PER_SEC),
 		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
 		    NULL, probe_later);
 	}
