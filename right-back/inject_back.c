@@ -23,7 +23,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
+
+#ifndef DKIOCGETBLOCKSIZE
+#define DKIOCGETBLOCKSIZE _IOR('d', 24, uint32_t)
+#endif
+#ifndef DKIOCGETBLOCKCOUNT
+#define DKIOCGETBLOCKCOUNT _IOR('d', 25, uint64_t)
+#endif
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
 extern CFTypeRef MGCopyAnswer(CFStringRef key);
@@ -93,6 +101,7 @@ static id (*orig_ci_ctx_opts)(id, SEL, id);
 static id (*orig_ci_eagl)(id, SEL, id, id);
 static id (*orig_icon_ctx)(id, SEL);
 static void (*orig_av_defaults)(id, SEL, id);
+static id (*orig_fs_attrs)(id, SEL, id, id *);
 static const char k_state = 0;
 
 static void
@@ -1194,6 +1203,77 @@ copy_iodt_prop(CFStringRef key)
 	return text;
 }
 
+static uint64_t
+android_userdata_bytes(void)
+{
+	int fd;
+	uint32_t bsize = 0;
+	uint64_t bcount = 0;
+
+	fd = open("/dev/ufsdata0", O_RDONLY);
+	if (fd < 0) {
+		return 0;
+	}
+	if (ioctl(fd, DKIOCGETBLOCKSIZE, &bsize) != 0 ||
+	    ioctl(fd, DKIOCGETBLOCKCOUNT, &bcount) != 0 ||
+	    bsize == 0 || bcount == 0) {
+		close(fd);
+		return 0;
+	}
+	close(fd);
+	return (uint64_t)bsize * bcount;
+}
+
+static id
+fs_attrs(id self, SEL cmd, id path, id *err)
+{
+	id dict;
+	id mut;
+	id num;
+	uint64_t bytes;
+	char line[160];
+	int n;
+
+	dict = orig_fs_attrs != NULL ? orig_fs_attrs(self, cmd, path, err) : NULL;
+	bytes = android_userdata_bytes();
+	if (dict == NULL || bytes == 0) {
+		return dict;
+	}
+	mut = ((id (*)(id, SEL))objc_msgSend)(dict, sel_registerName("mutableCopy"));
+	if (mut == NULL) {
+		return dict;
+	}
+	num = ((id (*)(id, SEL, long long))objc_msgSend)(
+	    (id)objc_getClass("NSNumber"), sel_registerName("numberWithLongLong:"),
+	    (long long)bytes);
+	((void (*)(id, SEL, id, id))objc_msgSend)(
+	    mut, sel_registerName("setObject:forKey:"), num, nsstr("NSFileSystemSize"));
+	n = snprintf(line, sizeof(line),
+	    "SONGYUAN FIX: exe=%s fs_size userdata=%llu\n",
+	    executable_name(), (unsigned long long)bytes);
+	if (n > 0) {
+		say(line);
+	}
+	return mut;
+}
+
+static void
+install_storage_fixes(void)
+{
+	Class cls;
+	Method method;
+
+	cls = objc_getClass("NSFileManager");
+	if (cls == NULL) {
+		return;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName("attributesOfFileSystemForPath:error:"));
+	if (method != NULL && orig_fs_attrs == NULL) {
+		orig_fs_attrs = (id (*)(id, SEL, id, id *))method_getImplementation(method);
+		method_setImplementation(method, (IMP)fs_attrs);
+	}
+}
+
 static int
 key_is(CFStringRef key, const char *name)
 {
@@ -1217,10 +1297,22 @@ copy_mg_fallback(CFStringRef key, CFTypeRef ans)
 {
 	CFTypeRef filled;
 
+	filled = NULL;
+	if (key_is(key, "TotalDiskCapacity") || key_is(key, "TotalDataCapacity")) {
+		uint64_t bytes = android_userdata_bytes();
+		if (bytes != 0) {
+			filled = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &bytes);
+			if (filled != NULL) {
+				if (ans != NULL) {
+					CFRelease(ans);
+				}
+				return filled;
+			}
+		}
+	}
 	if (!cfstring_empty(ans) && ans != NULL) {
 		return ans;
 	}
-	filled = NULL;
 	if (key_is(key, "SerialNumber")) {
 		filled = copy_platform_prop(CFSTR("IOPlatformSerialNumber"));
 		if (cfstring_empty(filled)) {
@@ -2620,6 +2712,10 @@ start(void)
 
 	ensure_shared_env();
 	resolve_mg_copy();
+	if (strcmp(exe, "Preferences") == 0 || strcmp(exe, "lockdownd") == 0 ||
+	    strcmp(exe, "SpringBoard") == 0) {
+		install_storage_fixes();
+	}
 	if (!camera_exe(exe)) {
 		install_mg_fallback();
 		install_app_fixes();
